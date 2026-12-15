@@ -11,6 +11,7 @@ import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/util/favorites.dart';
 import 'package:localsend_app/util/native/taskbar_helper.dart';
+import 'package:localsend_app/util/photo_archive_text.dart';
 import 'package:localsend_app/widget/animations/initial_fade_transition.dart';
 import 'package:localsend_app/widget/animations/initial_slide_transition.dart';
 import 'package:localsend_app/widget/dialogs/error_dialog.dart';
@@ -26,11 +27,13 @@ class SendPage extends StatefulWidget {
   final bool showAppBar;
   final bool closeSessionOnClose;
   final String sessionId;
+  final bool photoSync;
 
   const SendPage({
     required this.showAppBar,
     required this.closeSessionOnClose,
     required this.sessionId,
+    this.photoSync = false,
   });
 
   @override
@@ -188,7 +191,12 @@ class _SendPageState extends State<SendPage> with Refena {
                                           ),
                                         ],
                                       )
-                                    : Text(t.sendPage.waiting, textAlign: TextAlign.center),
+                                    : Text(
+                                        widget.photoSync
+                                            ? photoArchiveText('Waiting for the computer to confirm sync', '等待电脑同意同步')
+                                            : t.sendPage.waiting,
+                                        textAlign: TextAlign.center,
+                                      ),
                               ),
                               SessionStatus.declined => Padding(
                                 padding: const EdgeInsets.only(bottom: 20),

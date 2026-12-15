@@ -2,31 +2,32 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
-const photoArchivePrefix = '__localsend_photo_archive__/';
+const legacyPhotoArchivePrefix = '__localsend_photo_archive__/';
+const photoArchivePrefix = '${legacyPhotoArchivePrefix}sync-v2/';
 const photoArchiveRoots = ['DCIM', 'Pictures'];
 const defaultPhotoArchiveExclusions = ['DCIM/DJI Album', 'DCIM/DJI Export'];
 
 class PhotoArchiveProfile {
   final String? fingerprint;
+  final List<String> roots;
   final List<String> exclusions;
   final PhotoArchiveCheckpoint? checkpoint;
 
-  const PhotoArchiveProfile({this.fingerprint, this.exclusions = defaultPhotoArchiveExclusions, this.checkpoint});
+  const PhotoArchiveProfile({this.fingerprint, this.roots = photoArchiveRoots, this.exclusions = defaultPhotoArchiveExclusions, this.checkpoint});
 
   factory PhotoArchiveProfile.decode(String? stored) {
     if (stored == null) {
       return const PhotoArchiveProfile();
     }
     try {
-      if (jsonDecode(stored) case {
-        'fingerprint': final String fingerprint,
-        'exclusions': final List<dynamic> rawExclusions,
-        'checkpoint': final checkpoint,
-      }) {
+      if (jsonDecode(stored) case final Map<String, dynamic> data) {
+        final rawRoots = data['roots'] as List<dynamic>?;
+        final rawExclusions = data['exclusions'] as List<dynamic>?;
         return PhotoArchiveProfile(
-          fingerprint: fingerprint,
-          exclusions: parsePhotoArchiveExclusions(rawExclusions.cast<String>().join('\n')),
-          checkpoint: PhotoArchiveCheckpoint.fromJson(checkpoint),
+          fingerprint: data['fingerprint'] as String?,
+          roots: rawRoots == null ? photoArchiveRoots : normalizePhotoArchiveRoots(rawRoots.cast<String>()),
+          exclusions: rawExclusions == null ? defaultPhotoArchiveExclusions : parsePhotoArchiveExclusions(rawExclusions.cast<String>().join('\n')),
+          checkpoint: PhotoArchiveCheckpoint.fromJson(data['checkpoint']),
         );
       }
     } catch (_) {
@@ -35,14 +36,19 @@ class PhotoArchiveProfile {
     return const PhotoArchiveProfile();
   }
 
-  String encode() => jsonEncode({'fingerprint': fingerprint, 'exclusions': exclusions, 'checkpoint': checkpoint?.toJson()});
+  String encode() => jsonEncode({'fingerprint': fingerprint, 'roots': roots, 'exclusions': exclusions, 'checkpoint': checkpoint?.toJson()});
 
-  PhotoArchiveCheckpoint? checkpointFor(String fingerprint, List<String> exclusions) {
-    if (this.fingerprint == fingerprint && listEquals(this.exclusions.map(_foldPath).toList(), exclusions.map(_foldPath).toList())) {
+  PhotoArchiveCheckpoint? checkpointFor({required String? fingerprint, required List<String> roots, required List<String> exclusions}) {
+    if (matchesScope(fingerprint: fingerprint, roots: roots, exclusions: exclusions)) {
       return checkpoint;
     }
     return null;
   }
+
+  bool matchesScope({required String? fingerprint, required List<String> roots, required List<String> exclusions}) =>
+      this.fingerprint == fingerprint &&
+      setEquals(this.roots.toSet(), roots.toSet()) &&
+      setEquals(this.exclusions.map(_foldPath).toSet(), exclusions.map(_foldPath).toSet());
 }
 
 class PhotoArchiveCheckpoint {
@@ -66,20 +72,26 @@ class PhotoArchiveCheckpoint {
 
 String _foldPath(String path) => path.toLowerCase();
 
+List<String> normalizePhotoArchiveRoots(Iterable<String> roots) => {for (final folder in roots) _normalizeFolder(folder)}.toList();
+
 List<String> parsePhotoArchiveExclusions(String input) {
   final paths = <String, String>{};
   for (final line in const LineSplitter().convert(input)) {
-    final path = line.trim().replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
-    if (path.isEmpty) {
+    final folder = line.trim();
+    if (folder.isEmpty) {
       continue;
     }
-    final parts = path.split('/');
-    final root = photoArchiveRoots.where((root) => _foldPath(root) == _foldPath(parts.first)).firstOrNull;
-    if (root == null || parts.length < 2 || parts.any((part) => part.isEmpty || part == '.' || part == '..' || part.contains('\x00'))) {
-      throw FormatException('Invalid archive folder', line);
-    }
-    final normalized = [root, ...parts.skip(1)].join('/');
+    final normalized = _normalizeFolder(folder);
     paths.putIfAbsent(_foldPath(normalized), () => normalized);
   }
   return paths.values.toList()..sort((a, b) => _foldPath(a).compareTo(_foldPath(b)));
+}
+
+String _normalizeFolder(String input) {
+  final path = input.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
+  final parts = path.split('/');
+  if (parts.any((part) => part.trim().isEmpty || part == '.' || part == '..' || part.contains(':') || part.contains('\x00'))) {
+    throw FormatException('Invalid sync folder', input);
+  }
+  return path;
 }

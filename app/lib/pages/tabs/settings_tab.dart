@@ -9,7 +9,6 @@ import 'package:localsend_app/pages/donation/donation_page.dart';
 import 'package:localsend_app/pages/settings/network_interfaces_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab_controller.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
-import 'package:localsend_app/provider/photo_archive_destination_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/provider/version_provider.dart';
@@ -20,8 +19,6 @@ import 'package:localsend_app/util/native/device_info_helper.dart';
 import 'package:localsend_app/util/native/macos_channel.dart';
 import 'package:localsend_app/util/native/pick_directory_path.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
-import 'package:localsend_app/util/photo_archive_text.dart';
-import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/custom_dropdown_button.dart';
 import 'package:localsend_app/widget/dialogs/encryption_disabled_notice.dart';
 import 'package:localsend_app/widget/dialogs/pin_dialog.dart';
@@ -260,7 +257,6 @@ class SettingsTab extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (defaultTargetPlatform == TargetPlatform.windows) const _PhotoArchiveDestinationEntry(),
                 if (checkPlatformWithGallery())
                   _BooleanEntry(
                     label: t.settingsTab.receive.saveToGallery,
@@ -629,53 +625,6 @@ class SettingsTab extends StatelessWidget {
           ],
         );
       },
-    );
-  }
-}
-
-class _PhotoArchiveDestinationEntry extends StatelessWidget {
-  const _PhotoArchiveDestinationEntry();
-
-  @override
-  Widget build(BuildContext context) {
-    final ref = context.ref;
-    final destination = ref.watch(photoArchiveDestinationProvider);
-
-    Future<void> update(String? path) async {
-      try {
-        await ref.notifier(photoArchiveDestinationProvider).setDestination(path);
-      } catch (_) {
-        if (context.mounted) {
-          context.showSnackBar(photoArchiveText('Could not set the photo archive folder.', '无法设置照片归档目录。'));
-        }
-      }
-    }
-
-    return _SettingsEntry(
-      label: photoArchiveText('Photo archive folder', '照片归档目录'),
-      description: destination?.path ?? photoArchiveText('Choose a folder to enable Android photo backups.', '选择目录后，可接收安卓照片备份。'),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          Flexible(
-            child: TextButton(
-              onPressed: () async {
-                final directory = await pickDirectoryPath();
-                if (directory != null && context.mounted) {
-                  await update(directory);
-                }
-              },
-              child: Text(photoArchiveText('Choose folder', '选择目录')),
-            ),
-          ),
-          if (destination != null)
-            IconButton(
-              tooltip: photoArchiveText('Disable photo archive', '关闭照片归档'),
-              onPressed: () => update(null),
-              icon: const Icon(Icons.clear),
-            ),
-        ],
-      ),
     );
   }
 }

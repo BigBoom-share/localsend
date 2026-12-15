@@ -158,7 +158,7 @@ class _ReceivePageState extends State<ReceivePage> with Refena {
                                       children: [
                                         Text(
                                           vm.photoArchive
-                                              ? photoArchiveText('Photo archive · ${vm.files.length} files', '照片归档 · ${vm.files.length} 个文件')
+                                              ? photoArchiveText('Photo sync · ${vm.files.length} files', '照片同步 · ${vm.files.length} 个文件')
                                               : vm.message != null
                                               ? (vm.isLink ? t.receivePage.subTitleLink : t.receivePage.subTitleMessage)
                                               : t.receivePage.subTitle(n: vm.files.length),
@@ -398,7 +398,7 @@ class _Actions extends StatelessWidget {
               ),
               onPressed: onAccept,
               icon: const Icon(Icons.check_circle),
-              label: Text(t.general.accept),
+              label: Text(vm.photoArchive ? photoArchiveText('Accept and sync', '同意并同步') : t.general.accept),
             ),
           ],
         ),

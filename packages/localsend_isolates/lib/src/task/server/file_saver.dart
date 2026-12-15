@@ -91,9 +91,13 @@ Future<FileSaveTarget> prepareFileSaveTarget({
 }
 
 String normalizePhotoArchiveName(String fileName) {
-  final parts = sanitizeRelativeName(fileName.replaceAll('\\', '/'));
-  if (parts.length < 2 || !const {'DCIM', 'Pictures'}.contains(parts.first)) {
-    throw const FormatException('Photo archive paths must be inside DCIM or Pictures');
+  final relative = fileName.replaceAll('\\', '/');
+  if (p.windows.rootPrefix(relative).isNotEmpty || relative.endsWith('/') || p.basename(relative) == '.') {
+    throw const FormatException('Photo sync requires a relative path to a file in a source folder');
+  }
+  final parts = sanitizeRelativeName(relative);
+  if (parts.length < 2) {
+    throw const FormatException('Photo sync requires a source folder and file name');
   }
   return parts.join('/');
 }
@@ -101,7 +105,7 @@ String normalizePhotoArchiveName(String fileName) {
 /// Rejects a subdirectory redirected by a link or a junction. When the whole
 /// directory does not exist yet, validate the closest existing ancestor first.
 Future<String> resolvePhotoArchiveDirectory(String canonicalRoot, String relativeDirectory, {bool create = false}) async {
-  final directory = p.join(canonicalRoot, relativeDirectory);
+  final directory = p.normalize(p.join(canonicalRoot, relativeDirectory));
   if (!p.isWithin(canonicalRoot, directory)) {
     throw const FormatException('Photo archive path is outside the selected directory');
   }

@@ -36,7 +36,11 @@ class ChangeTabAction extends ReduxAction<HomePageController, HomePageVm> {
 
   @override
   HomePageVm reduce() {
-    state.controller.jumpToPage(tab.index);
+    final index = HomeTab.available.indexOf(tab);
+    if (index < 0) {
+      return state;
+    }
+    state.controller.jumpToPage(index);
     return HomePageVm(
       controller: state.controller,
       currentTab: tab,

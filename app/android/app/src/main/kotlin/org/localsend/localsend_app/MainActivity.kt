@@ -3,6 +3,7 @@ package org.localsend.localsend_app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -34,6 +35,7 @@ private const val REQUEST_CODE_PICK_DIRECTORY_PATH = 2
 private const val REQUEST_CODE_PICK_FILE = 3
 private const val REQUEST_CODE_LOCAL_NETWORK = 4
 private const val REQUEST_CODE_ARCHIVE_MEDIA = 5
+private const val REQUEST_CODE_PICK_ARCHIVE_SOURCE = 6
 
 // Not available as a constant in compileSdk 36.
 private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -90,7 +92,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "pickDirectory" -> {
                     pendingResult = result
-                    openDirectoryPicker(onlyPath = false)
+                    openDirectoryPicker(REQUEST_CODE_PICK_DIRECTORY)
                 }
 
                 "pickFiles" -> {
@@ -100,7 +102,7 @@ class MainActivity : FlutterActivity() {
 
                 "pickDirectoryPath" -> {
                     pendingResult = result
-                    openDirectoryPicker(onlyPath = true)
+                    openDirectoryPicker(REQUEST_CODE_PICK_DIRECTORY_PATH)
                 }
 
                 "createDirectory" -> handleCreateDirectory(call, result)
@@ -137,6 +139,8 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "requestArchiveMediaAccess" -> requestArchiveMediaAccess(result)
+
+                "pickArchiveSourceDirectory" -> pickArchiveSourceDirectory(result)
 
                 "queryArchiveMedia" -> queryArchiveMedia(call, result)
 
@@ -413,13 +417,56 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun openDirectoryPicker(onlyPath: Boolean) {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        startActivityForResult(
-            intent,
-            if (onlyPath) REQUEST_CODE_PICK_DIRECTORY_PATH else REQUEST_CODE_PICK_DIRECTORY
-        )
+    private fun openDirectoryPicker(requestCode: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (requestCode == REQUEST_CODE_PICK_ARCHIVE_SOURCE) {
+                // The archive reads MediaStore URIs, so it only keeps the selected path.
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            } else {
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
+        }
+        startActivityForResult(intent, requestCode)
+    }
+
+    private fun pickArchiveSourceDirectory(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.error("ARCHIVE_UNSUPPORTED", "Photo archive requires Android 11 or later.", null)
+            return
+        }
+        if (pendingResult != null) {
+            result.error("ARCHIVE_PICK_IN_PROGRESS", "A file picker is already open.", null)
+            return
+        }
+        pendingResult = result
+        try {
+            openDirectoryPicker(REQUEST_CODE_PICK_ARCHIVE_SOURCE)
+        } catch (e: ActivityNotFoundException) {
+            pendingResult = null
+            result.error("ARCHIVE_UNSUPPORTED", "The system folder picker is unavailable.", null)
+        }
+    }
+
+    private fun handleArchiveSourceResult(resultCode: Int, data: Intent?) {
+        val result = pendingResult ?: return
+        pendingResult = null
+        if (resultCode == Activity.RESULT_CANCELED) {
+            result.success(null)
+            return
+        }
+        try {
+            val uri = data?.data
+            require(resultCode == Activity.RESULT_OK && uri != null && uri.scheme == ContentResolver.SCHEME_CONTENT &&
+                uri.authority == "com.android.externalstorage.documents" && DocumentsContract.isTreeUri(uri)) {
+                "Choose a folder in internal storage."
+            }
+            val treeId = DocumentsContract.getTreeDocumentId(uri)
+            require(treeId.startsWith("primary:")) { "Choose a folder in internal storage." }
+            result.success(validateArchiveSourcePath(treeId.removePrefix("primary:")))
+        } catch (e: IllegalArgumentException) {
+            result.error("ARCHIVE_SOURCE_UNSUPPORTED", e.message, null)
+        }
     }
 
     private fun openFilePicker() {
@@ -437,6 +484,10 @@ class MainActivity : FlutterActivity() {
     @Override
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_CODE_PICK_ARCHIVE_SOURCE) {
+            handleArchiveSourceResult(resultCode, data)
+            return
+        }
         if (resultCode == Activity.RESULT_CANCELED) {
             pendingResult?.error("CANCELED", "Canceled", null)
             pendingResult = null

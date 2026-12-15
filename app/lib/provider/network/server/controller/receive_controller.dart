@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:localsend_app/model/photo_archive_profile.dart';
 import 'package:localsend_app/model/state/server/receive_session_state.dart';
 import 'package:localsend_app/model/state/server/receiving_file.dart';
+import 'package:localsend_app/model/state/settings_state.dart';
 import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/progress_page.dart';
 import 'package:localsend_app/pages/receive_page.dart';
@@ -47,6 +48,29 @@ import 'package:uuid/uuid.dart';
 import 'package:window_manager/window_manager.dart';
 
 final _logger = Logger('ReceiveController');
+
+@visibleForTesting
+bool shouldQuickSaveIncomingTransfer({
+  required SettingsState settings,
+  required bool archiveRequested,
+  required bool isMessageRequest,
+  required bool senderIsFavorite,
+  required bool webUpload,
+}) {
+  if (archiveRequested || isMessageRequest) {
+    return false;
+  }
+  return settings.quickSave || (settings.quickSaveFromFavorites && senderIsFavorite) || (settings.receiveViaLinkAutoAccept && webUpload);
+}
+
+@visibleForTesting
+String normalizeMarkedPhotoSyncName(String name) {
+  if (!name.startsWith(legacyPhotoArchivePrefix)) {
+    throw const FormatException('Photo sync requires the sync marker');
+  }
+  final prefix = name.startsWith(photoArchivePrefix) ? photoArchivePrefix : legacyPhotoArchivePrefix;
+  return normalizePhotoArchiveName(name.substring(prefix.length));
+}
 
 /// Handles all server events for receiving files.
 /// The HTTP requests themselves are served by the Rust server which emits
@@ -97,7 +121,7 @@ class ReceiveController {
         ? null
         : server.ref.read(favoritesProvider).firstWhereOrNull((e) => e.fingerprint == senderFingerprint);
 
-    final archiveRequested = files.values.any((file) => file.fileName.startsWith(photoArchivePrefix));
+    final archiveRequested = files.values.any((file) => file.fileName.startsWith(legacyPhotoArchivePrefix));
     final archiveDestination = archiveRequested && defaultTargetPlatform == TargetPlatform.windows && settings.https && senderFingerprint != null
         ? server.ref.read(photoArchiveDestinationProvider)
         : null;
@@ -156,16 +180,13 @@ class ReceiveController {
           statuses: {for (final file in files.values) file.id: FileStatus.queue},
         );
 
-    bool quickSave = settings.quickSave && server.getState().session?.isMessageRequest != true;
-    final quickSaveFromFavorites = settings.quickSaveFromFavorites && server.getState().session?.isMessageRequest != true;
-    if (quickSaveFromFavorites && senderFavorite != null) {
-      quickSave = true;
-    }
-    if (server.getState().webUpload && settings.receiveViaLinkAutoAccept && server.getState().session?.isMessageRequest != true) {
-      // The upload page (receive via link) is being served and requests should be accepted automatically.
-      quickSave = true;
-    }
-
+    final quickSave = shouldQuickSaveIncomingTransfer(
+      settings: settings,
+      archiveRequested: archiveRequested,
+      isMessageRequest: server.getState().session?.isMessageRequest == true,
+      senderIsFavorite: senderFavorite != null,
+      webUpload: server.getState().webUpload,
+    );
     if (quickSave) {
       // Push before accepting: the permission request in [acceptFileRequest] may block for a while.
       // ignore: use_build_context_synchronously, unawaited_futures
@@ -450,7 +471,7 @@ class ReceiveController {
           quickSave = true;
         }
       }
-      if (quickSave) {
+      if (quickSave && _photoArchive?.sessionId != session.sessionId) {
         // close the session **after** the response has been sent
         Future.delayed(Duration.zero, () {
           closeSession();
@@ -800,10 +821,10 @@ class ReceiveController {
 }
 
 FileDto _normalizeArchiveFile(FileDto file, Set<String> seenPaths) {
-  if (!file.fileName.startsWith(photoArchivePrefix) || (file.fileType != FileType.image && file.fileType != FileType.video)) {
+  if (file.fileType != FileType.image && file.fileType != FileType.video) {
     throw const FormatException('A photo archive batch can contain only marked photos and videos');
   }
-  final relative = normalizePhotoArchiveName(file.fileName.substring(photoArchivePrefix.length));
+  final relative = normalizeMarkedPhotoSyncName(file.fileName);
   if (!seenPaths.add(relative.toLowerCase())) {
     throw const FormatException('Multiple photos use the same archive path');
   }

@@ -6,10 +6,25 @@ import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
 import java.util.Locale
+
+internal fun validateArchiveSourcePath(path: String): String {
+    val components = path.split('/')
+    require(components.all { part -> part.isNotBlank() && !part.startsWith('.') && part.none { it == '\\' || it.isISOControl() } }) {
+        "Choose a visible folder in internal storage."
+    }
+    val androidDirectory = components.getOrNull(1)?.lowercase(Locale.ROOT)
+    require(!components.first().equals("Android", ignoreCase = true) || androidDirectory !in setOf("data", "obb")) {
+        "The selected folder is managed by Android."
+    }
+    return path
+}
+
+private fun matchesArchiveDirectory(path: String, directory: String): Boolean = path == directory || path.startsWith("$directory/")
+
+private fun archiveDirectoryGlob(path: String): String = path.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]") + "/*"
 
 @TargetApi(Build.VERSION_CODES.R)
 internal fun readArchiveMedia(
@@ -19,8 +34,7 @@ internal fun readArchiveMedia(
     version: String?,
     generation: Long?,
 ): Map<String, Any> {
-    val selectedRoots = listOf(Environment.DIRECTORY_DCIM, Environment.DIRECTORY_PICTURES)
-        .filter { supported -> roots.any { it.equals(supported, ignoreCase = true) } }
+    val selectedRoots = roots.map(::validateArchiveSourcePath).distinct()
     require(selectedRoots.isNotEmpty()) { "Choose at least one archive directory." }
     val excluded = excludedDirectories.map { it.replace('\\', '/').trim().trim('/').lowercase(Locale.ROOT) }
         .filter { it.isNotEmpty() }
@@ -31,7 +45,9 @@ internal fun readArchiveMedia(
     // will be picked up by the next scan, even when this one contains no files.
     val upperGeneration = MediaStore.getGeneration(context, volume)
     val previousGeneration = generation?.takeIf { version == currentVersion && it in 0L..upperGeneration }
-    val rootFilter = selectedRoots.joinToString(" OR ") { "${MediaColumns.RELATIVE_PATH} LIKE ?" }
+    // GLOB matches the exact case of the selected folder. In particular, `%` and
+    // `_` in a folder name must not become wildcards as they would with LIKE.
+    val rootFilter = selectedRoots.joinToString(" OR ") { "${MediaColumns.RELATIVE_PATH} GLOB ?" }
     val selectionParts = mutableListOf(
         "($rootFilter)",
         "${MediaColumns.IS_PENDING} = 0",
@@ -39,7 +55,7 @@ internal fun readArchiveMedia(
         "${MediaColumns.GENERATION_ADDED} <= ?",
         "${MediaColumns.GENERATION_MODIFIED} <= ?",
     )
-    val selectionArgs = selectedRoots.map { "$it/%" }.toMutableList()
+    val selectionArgs = selectedRoots.map(::archiveDirectoryGlob).toMutableList()
     selectionArgs.add(upperGeneration.toString())
     selectionArgs.add(upperGeneration.toString())
     if (previousGeneration != null) {
@@ -90,13 +106,13 @@ private fun ContentResolver.appendArchiveMedia(
         val mimeTypeColumn = it.getColumnIndexOrThrow(MediaColumns.MIME_TYPE)
 
         while (it.moveToNext()) {
-            val directory = it.getString(directoryColumn).orEmpty().trimEnd('/')
-            val actualRoot = directory.substringBefore('/')
-            val root = roots.firstOrNull { name -> name.equals(actualRoot, ignoreCase = true) } ?: continue
-            val relativeDirectory = root + directory.substring(actualRoot.length)
+            val relativeDirectory = it.getString(directoryColumn).orEmpty().trimEnd('/')
+            if (roots.none { root -> matchesArchiveDirectory(relativeDirectory, root) }) {
+                continue
+            }
             val directoryKey = relativeDirectory.lowercase(Locale.ROOT)
             if (relativeDirectory.split('/').any { name -> name.startsWith('.') } ||
-                excludedDirectories.any { excluded -> directoryKey == excluded || directoryKey.startsWith("$excluded/") }
+                excludedDirectories.any { excluded -> matchesArchiveDirectory(directoryKey, excluded) }
             ) {
                 continue
             }

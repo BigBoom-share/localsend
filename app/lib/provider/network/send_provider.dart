@@ -167,7 +167,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     if (!background) {
       // ignore: use_build_context_synchronously, unawaited_futures
       Routerino.context.push(
-        () => SendPage(showAppBar: false, closeSessionOnClose: true, sessionId: sessionId),
+        () => SendPage(showAppBar: false, closeSessionOnClose: true, sessionId: sessionId, photoSync: archive != null),
         transition: RouterinoTransition.fade(),
       );
     }
@@ -332,8 +332,8 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
                   errorMessage: archive == null
                       ? null
                       : photoArchiveText(
-                          'The computer did not accept the backup. Check the archive folder and accept the request.',
-                          '电脑未接受备份。请检查照片归档目录，并在电脑上接受请求。',
+                          'The computer did not accept sync. Check the destination on its Sync tab and accept the request.',
+                          '电脑未接受同步。请在电脑的「同步」中检查接收目录，并同意同步请求。',
                         ),
                 ),
               );
@@ -418,7 +418,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
           unawaited(_notifyReceiverCancel(target, remoteSessionId));
         }
         final message = destination == null || destination.isEmpty || !validResponse
-            ? photoArchiveText('Enable Photo backup on the receiving Windows app and try again.', '请在 Windows 接收端开启照片备份，然后重试。')
+            ? photoArchiveText('Open Sync in the updated Windows app, set a destination, and try again.', '请在新版 Windows 端的「同步」中设置接收目录，然后重试。')
             : photoArchiveText('The backup folder changed. Run a full comparison to continue.', '电脑上的备份文件夹已更改。请运行一次完整核对。');
         state = state.updateSession(
           sessionId: sessionId,
@@ -472,7 +472,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         // Pop back to the existing HomePage instead of pushing a new one:
         // a second HomePage attaches a second PageView to the shared PageController,
         // and removing routes without animation orphans a hero in flight.
-        ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.send));
+        ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(archive == null ? HomeTab.send : HomeTab.sync));
         ref.global.dispatch(NavigateAction.popUntilRoot());
       }
 

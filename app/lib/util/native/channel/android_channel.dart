@@ -70,8 +70,11 @@ Future<bool> requestArchiveMediaAccess() async {
   return await _methodChannel.invokeMethod<bool>('requestArchiveMediaAccess') ?? false;
 }
 
+/// Lets the user choose a folder on primary internal storage. Returns its relative path, or null on cancel.
+Future<String?> pickArchiveSourceDirectory() => _methodChannel.invokeMethod<String>('pickArchiveSourceDirectory');
+
 /// Queries the Android media index for an archive baseline or a bounded set of changes.
-/// Directory rules use paths relative to internal storage, such as `DCIM/DJI Export`.
+/// Sources and exclusions use paths relative to internal storage, such as `Movies/Family`.
 Future<ArchiveMediaSnapshot> queryArchiveMedia({
   required List<String> roots,
   required List<String> excludedDirectories,

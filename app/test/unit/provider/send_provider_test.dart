@@ -192,7 +192,7 @@ void main() {
             onPhotoArchiveConfirmed: (destination, uploaded, existing) async => receipts.add((destination, uploaded, existing)),
           );
       await client.prepareUploadCalled.future;
-      expect(client.payload!.files.values.single.fileName, '__localsend_photo_archive__/Pictures/photo.jpg');
+      expect(client.payload!.files.values.single.fileName, '__localsend_photo_archive__/sync-v2/Pictures/photo.jpg');
       client.prepareUploadResponse.complete(
         PrepareUploadResult(
           statusCode: status,

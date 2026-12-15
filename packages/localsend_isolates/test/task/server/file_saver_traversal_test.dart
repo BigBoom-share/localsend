@@ -97,19 +97,28 @@ void main() {
     );
   });
 
-  test('archive paths preserve first-level images and refuse paths outside the media roots', () {
+  test('photo sync preserves files under default and custom source folders', () {
     expect(normalizePhotoArchiveName('Pictures/image.png'), 'Pictures/image.png');
     expect(normalizePhotoArchiveName('DCIM\\Camera\\video.mp4'), 'DCIM/Camera/video.mp4');
-    expect(() => normalizePhotoArchiveName('Movies/video.mp4'), throwsFormatException);
+    expect(normalizePhotoArchiveName('Movies/旅行/video.mp4'), 'Movies/旅行/video.mp4');
+    expect(normalizePhotoArchiveName('Pictures/WeiXin/image.jpg'), 'Pictures/WeiXin/image.jpg');
+  });
+
+  test('photo sync rejects absolute paths and still requires a source folder and file', () {
+    expect(() => normalizePhotoArchiveName('image.png'), throwsFormatException);
+    expect(() => normalizePhotoArchiveName('Movies/Clip/'), throwsFormatException);
+    expect(() => normalizePhotoArchiveName('/Movies/video.mp4'), throwsFormatException);
+    expect(() => normalizePhotoArchiveName('C:/Movies/video.mp4'), throwsFormatException);
+    expect(() => normalizePhotoArchiveName(r'\\server\share\video.mp4'), throwsFormatException);
     expect(() => normalizePhotoArchiveName('Pictures/../image.png'), throwsA('Path traversal detected'));
   });
 
-  test('archive target preserves the exact path without altering an existing photo', () async {
+  test('photo sync preserves the custom target path without altering the existing file', () async {
     final root = await destination.resolveSymbolicLinks();
-    final existing = File(p.join(root, 'Pictures', 'image.png'))..createSync(recursive: true);
+    final existing = File(p.join(root, 'Movies', '旅行', 'video.mp4'))..createSync(recursive: true);
     existing.writeAsStringSync('previous copy');
 
-    final target = await preparePhotoArchiveTarget(root, 'Pictures/image.png');
+    final target = await preparePhotoArchiveTarget(root, 'Movies/旅行/video.mp4');
     expect(target.path, existing.path);
     expect(await existing.readAsString(), 'previous copy');
     expect(Directory(p.dirname(existing.path)).listSync().single.path, existing.path);

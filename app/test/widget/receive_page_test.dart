@@ -71,7 +71,7 @@ void main() {
     declined = 0;
   });
 
-  Future<void> pumpReceivePage(WidgetTester tester, {bool fileSelected = true}) async {
+  Future<void> pumpReceivePage(WidgetTester tester, {bool fileSelected = true, bool photoArchive = false}) async {
     final persistence = MockPersistenceService();
     when(persistence.getFavorites()).thenReturn([]);
 
@@ -94,6 +94,7 @@ void main() {
                 onAccept: () => accepted++,
                 onDecline: () => declined++,
                 onClose: () {},
+                photoArchive: photoArchive,
               ),
             ),
           ),
@@ -160,5 +161,21 @@ void main() {
 
     await press(tester, LogicalKeyboardKey.select);
     expect(accepted, 0);
+  });
+
+  testWidgets('a photo sync waits for the explicit sync action', (tester) async {
+    final originalLocale = LocaleSettings.currentLocale;
+    addTearDown(() => LocaleSettings.setLocale(originalLocale));
+    await tester.runAsync(() => LocaleSettings.setLocale(AppLocale.zhCn));
+    await pumpReceivePage(tester, photoArchive: true);
+
+    expect(accepted, 0);
+    expect(find.text('同意并同步'), findsOneWidget);
+    expect(find.text(t.receiveOptionsPage.title), findsNothing);
+
+    await tester.tap(find.text('同意并同步'));
+    await tester.pumpAndSettle();
+    expect(accepted, 1);
+    expect(declined, 0);
   });
 }

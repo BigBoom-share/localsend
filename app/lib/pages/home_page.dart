@@ -6,12 +6,16 @@ import 'package:localsend_app/config/init.dart';
 import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
+import 'package:localsend_app/pages/tabs/android_sync_tab.dart';
 import 'package:localsend_app/pages/tabs/receive_tab.dart';
 import 'package:localsend_app/pages/tabs/send_tab.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
+import 'package:localsend_app/pages/tabs/windows_sync_tab.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/util/native/cross_file_converters.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/util/photo_archive_text.dart';
 import 'package:localsend_app/widget/responsive_builder.dart';
 import 'package:localsend_app/widget/tv_focus_ring.dart';
 import 'package:localsend_app/widget/tv_side_menu_focus.dart';
@@ -20,6 +24,7 @@ import 'package:refena_flutter/refena_flutter.dart';
 enum HomeTab {
   receive(Icons.wifi),
   send(Icons.send),
+  sync(Icons.sync),
   settings(Icons.settings)
   ;
 
@@ -27,12 +32,16 @@ enum HomeTab {
 
   final IconData icon;
 
+  static List<HomeTab> get available => checkPlatform([TargetPlatform.android, TargetPlatform.windows]) ? values : [receive, send, settings];
+
   String get label {
     switch (this) {
       case HomeTab.receive:
         return t.receiveTab.title;
       case HomeTab.send:
         return t.sendTab.title;
+      case HomeTab.sync:
+        return photoArchiveText('Sync', '同步');
       case HomeTab.settings:
         return t.settingsTab.title;
     }
@@ -73,6 +82,8 @@ class _HomePageState extends State<HomePage> with Refena {
   Widget build(BuildContext context) {
     Translations.of(context); // rebuild on locale change
     final vm = context.watch(homePageControllerProvider);
+    final tabs = HomeTab.available;
+    final selectedIndex = tabs.indexOf(vm.currentTab);
 
     return DropTarget(
       onDragEntered: (_) {
@@ -110,12 +121,12 @@ class _HomePageState extends State<HomePage> with Refena {
         builder: (sizingInformation) {
           return Scaffold(
             body: TvSideMenuFocus(
-              selectedIndex: vm.currentTab.index,
+              selectedIndex: selectedIndex,
               menu: sizingInformation.isMobile
                   ? null
                   : NavigationRail(
-                      selectedIndex: vm.currentTab.index,
-                      onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
+                      selectedIndex: selectedIndex,
+                      onDestinationSelected: (index) => vm.changeTab(tabs[index]),
                       extended: sizingInformation.isDesktop,
                       backgroundColor: Theme.of(context).cardColorWithElevation,
                       leading: sizingInformation.isDesktop
@@ -131,7 +142,7 @@ class _HomePageState extends State<HomePage> with Refena {
                               ],
                             )
                           : null,
-                      destinations: HomeTab.values.map((tab) {
+                      destinations: tabs.map((tab) {
                         return NavigationRailDestination(
                           // The initial tab, not the current one: the tab is only set after the first frame.
                           icon: _RailIcon(icon: tab.icon, autofocus: tab == widget.initialTab),
@@ -146,10 +157,14 @@ class _HomePageState extends State<HomePage> with Refena {
                     PageView(
                       controller: vm.controller,
                       physics: const NeverScrollableScrollPhysics(),
-                      children: const [
-                        ReceiveTab(),
-                        SendTab(),
-                        SettingsTab(),
+                      children: [
+                        for (final tab in tabs)
+                          switch (tab) {
+                            HomeTab.receive => const ReceiveTab(),
+                            HomeTab.send => const SendTab(),
+                            HomeTab.sync => checkPlatform([TargetPlatform.android]) ? const AndroidSyncTab() : const WindowsSyncTab(),
+                            HomeTab.settings => const SettingsTab(),
+                          },
                       ],
                     ),
                     if (_dragAndDropIndicator)
@@ -173,9 +188,9 @@ class _HomePageState extends State<HomePage> with Refena {
             ),
             bottomNavigationBar: sizingInformation.isMobile
                 ? NavigationBar(
-                    selectedIndex: vm.currentTab.index,
-                    onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
-                    destinations: HomeTab.values.map((tab) {
+                    selectedIndex: selectedIndex,
+                    onDestinationSelected: (index) => vm.changeTab(tabs[index]),
+                    destinations: tabs.map((tab) {
                       return NavigationDestination(icon: Icon(tab.icon), label: tab.label);
                     }).toList(),
                   )
