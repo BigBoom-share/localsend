@@ -75,102 +75,196 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
     };
     final fingerprint = _fingerprint ?? (devices.length == 1 ? devices.keys.first : null);
     final device = devices[fingerprint];
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final sectionStyle = theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700);
+    final syncEnabled = !_locked && device != null && _roots.isNotEmpty;
 
-    return ResponsiveListView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(photoArchiveText('Sync', '同步'), style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Expanded(
-              child: InputDecorator(
-                decoration: InputDecoration(labelText: photoArchiveText('Windows computer', 'Windows 电脑')),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    isExpanded: true,
-                    value: device?.fingerprint,
-                    hint: Text(
-                      devices.isEmpty ? photoArchiveText('No computer found', '未发现电脑') : photoArchiveText('Select a computer', '选择电脑'),
-                    ),
-                    items: devices.values
-                        .map((candidate) => DropdownMenuItem(value: candidate.fingerprint, child: Text('${candidate.alias} (${candidate.ip})')))
-                        .toList(),
-                    onChanged: _locked ? null : (value) => setState(() => _fingerprint = value),
+        Expanded(
+          child: ResponsiveListView(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+            children: [
+              Text(photoArchiveText('Sync', '同步'), style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 20),
+              Text(photoArchiveText('Windows computer', 'Windows 电脑'), style: sectionStyle),
+              const SizedBox(height: 6),
+              _SyncSurface(
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 4, 6),
+                  child: Row(
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(color: colors.secondaryContainer, borderRadius: BorderRadius.circular(10)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(9),
+                          child: Icon(Icons.computer_outlined, size: 20, color: colors.onSecondaryContainer),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            isExpanded: true,
+                            itemHeight: null,
+                            value: device?.fingerprint,
+                            hint: Text(
+                              devices.isEmpty ? photoArchiveText('No computer found', '未发现电脑') : photoArchiveText('Select a computer', '选择电脑'),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            items: [
+                              for (final candidate in devices.values)
+                                DropdownMenuItem(
+                                  value: candidate.fingerprint,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 8),
+                                    child: _SyncDeviceLabel(candidate, maxAliasLines: null),
+                                  ),
+                                ),
+                            ],
+                            selectedItemBuilder: (_) => [for (final candidate in devices.values) _SyncDeviceLabel(candidate)],
+                            onChanged: _locked ? null : (value) => setState(() => _fingerprint = value),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: photoArchiveText('Refresh nearby devices', '刷新附近设备'),
+                        onPressed: _locked ? null : _scan,
+                        icon: const Icon(Icons.refresh, size: 21),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: photoArchiveText('Refresh nearby devices', '刷新附近设备'),
-              onPressed: _locked ? null : _scan,
-              icon: const Icon(Icons.refresh),
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        Text(photoArchiveText('Phone folders', '手机来源文件夹'), style: Theme.of(context).textTheme.titleMedium),
-        if (_roots.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(photoArchiveText('Add a folder that contains photos or videos.', '添加包含照片或视频的文件夹。')),
-          ),
-        for (final root in _roots)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            leading: const Icon(Icons.folder_outlined),
-            title: Text(root),
-            trailing: IconButton(
-              tooltip: photoArchiveText('Remove folder', '移除文件夹'),
-              onPressed: _locked ? null : () => _changeSources(replace: _roots.where((path) => path != root).toList()),
-              icon: const Icon(Icons.remove_circle_outline),
-            ),
-          ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              onPressed: _locked ? null : () => _changeSources(),
-              icon: const Icon(Icons.create_new_folder_outlined),
-              label: Text(photoArchiveText('Add folder', '添加文件夹')),
-            ),
-            if (!listEquals(_roots, photoArchiveRoots))
-              TextButton(
-                onPressed: _locked ? null : () => _changeSources(replace: photoArchiveRoots),
-                child: Text(photoArchiveText('Restore defaults', '恢复默认')),
+              const SizedBox(height: 18),
+              Text(photoArchiveText('Phone folders', '手机来源文件夹'), style: sectionStyle),
+              const SizedBox(height: 6),
+              _SyncSurface(
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.symmetric(horizontal: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_roots.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12, bottom: 4),
+                          child: Text(photoArchiveText('Add a folder that contains photos or videos.', '添加包含照片或视频的文件夹。')),
+                        ),
+                      for (final root in _roots) ...[
+                        ListTile(
+                          minTileHeight: 49,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.folder_outlined, size: 21, color: colors.onSurfaceVariant),
+                          title: Text(root, style: theme.textTheme.bodyLarge),
+                          trailing: IconButton(
+                            tooltip: photoArchiveText('Remove folder', '移除文件夹'),
+                            onPressed: _locked ? null : () => _changeSources(replace: _roots.where((path) => path != root).toList()),
+                            icon: const Icon(Icons.remove_circle_outline, size: 20),
+                          ),
+                        ),
+                        Divider(height: 1, color: colors.outlineVariant),
+                      ],
+                      Wrap(
+                        spacing: 4,
+                        children: [
+                          TextButton.icon(
+                            onPressed: _locked ? null : () => _changeSources(),
+                            icon: const Icon(Icons.create_new_folder_outlined, size: 19),
+                            label: Text(photoArchiveText('Add folder', '添加文件夹')),
+                          ),
+                          if (!listEquals(_roots, photoArchiveRoots))
+                            TextButton(
+                              onPressed: _locked ? null : () => _changeSources(replace: photoArchiveRoots),
+                              child: Text(photoArchiveText('Restore defaults', '恢复默认')),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        TextField(
-          controller: _exclusions,
-          enabled: !_locked,
-          minLines: 2,
-          maxLines: 6,
-          autocorrect: false,
-          textCapitalization: TextCapitalization.none,
-          decoration: InputDecoration(
-            labelText: photoArchiveText('Excluded folders', '排除目录'),
-            helperText: photoArchiveText('One folder path per line, e.g. Pictures/Insta360', '每行一个目录，比如 Pictures/Insta360'),
+              const SizedBox(height: 18),
+              Text(photoArchiveText('Excluded folders', '排除目录'), style: sectionStyle),
+              const SizedBox(height: 6),
+              Semantics(
+                label: photoArchiveText('Excluded folders', '排除目录'),
+                child: TextField(
+                  controller: _exclusions,
+                  enabled: !_locked,
+                  minLines: 2,
+                  maxLines: 6,
+                  autocorrect: false,
+                  textCapitalization: TextCapitalization.none,
+                  style: theme.textTheme.bodyMedium,
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: colors.surfaceContainerLow,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: colors.outlineVariant),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: colors.primary, width: 1.5),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                photoArchiveText('One folder path per line, e.g. Pictures/Insta360', '每行一个目录，比如 Pictures/Insta360'),
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 20),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.scaffoldBackgroundColor,
+            border: Border(top: BorderSide(color: colors.outlineVariant)),
           ),
-        if (_busy) const LinearProgressIndicator(),
-        FilledButton.icon(
-          onPressed: _locked || device == null || _roots.isEmpty ? null : () => _backup(device, fullComparison: false),
-          icon: const Icon(Icons.sync),
-          label: Text(photoArchiveText('Sync now', '开始同步')),
-        ),
-        TextButton(
-          onPressed: _locked || device == null || _roots.isEmpty ? null : () => _backup(device, fullComparison: true),
-          child: Text(photoArchiveText('Run a full comparison', '完整核对')),
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: ResponsiveListView.defaultMaxWidth),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(_error!, style: theme.textTheme.bodySmall?.copyWith(color: colors.error)),
+                      ),
+                    if (_busy)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: LinearProgressIndicator(),
+                      ),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(minimumSize: const Size(0, 49)),
+                      onPressed: syncEnabled ? () => _backup(device, fullComparison: false) : null,
+                      icon: const Icon(Icons.sync, size: 20),
+                      label: Text(photoArchiveText('Sync now', '开始同步')),
+                    ),
+                    TextButton(
+                      onPressed: syncEnabled ? () => _backup(device, fullComparison: true) : null,
+                      child: Text(photoArchiveText('Run a full comparison', '完整核对')),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ],
     );
@@ -337,5 +431,53 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
         setState(() => _busy = false);
       }
     }
+  }
+}
+
+class _SyncSurface extends StatelessWidget {
+  final Widget child;
+
+  const _SyncSurface({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        border: Border.all(color: colors.outlineVariant),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _SyncDeviceLabel extends StatelessWidget {
+  final Device device;
+  final int? maxAliasLines;
+
+  const _SyncDeviceLabel(this.device, {this.maxAliasLines = 2});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          device.alias,
+          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+          maxLines: maxAliasLines,
+          overflow: maxAliasLines == null ? TextOverflow.clip : TextOverflow.ellipsis,
+        ),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(device.ip ?? '', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant), maxLines: 1),
+        ),
+      ],
+    );
   }
 }

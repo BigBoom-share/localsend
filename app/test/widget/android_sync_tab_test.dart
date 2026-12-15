@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:localsend_app/config/theme.dart';
+import 'package:localsend_app/model/persistence/color_mode.dart';
 import 'package:localsend_app/model/photo_archive_profile.dart';
 import 'package:localsend_app/model/state/nearby_devices_state.dart';
 import 'package:localsend_app/pages/tabs/android_sync_tab.dart';
@@ -53,6 +55,28 @@ class _TestNearbyDevices extends NearbyDevicesService {
   );
 }
 
+Future<void> _pumpSyncTab(WidgetTester tester, _TestPersistence persistence, {TextScaler? textScaler}) async {
+  await tester.pumpWidget(
+    RefenaScope(
+      overrides: [
+        persistenceProvider.overrideWithValue(persistence),
+        nearbyDevicesProvider.overrideWithNotifier((_) => _TestNearbyDevices(persistence)),
+      ],
+      child: MaterialApp(
+        theme: getTheme(ColorMode.system, Colors.teal, Brightness.dark, null, isTv: false),
+        builder: textScaler == null
+            ? null
+            : (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+                child: child!,
+              ),
+        home: const Scaffold(body: AndroidSyncTab()),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('Sync tab includes both default folders and saves a chosen nested source', (tester) async {
     const channel = MethodChannel('org.localsend.localsend_app/localsend');
@@ -66,20 +90,12 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    await tester.pumpWidget(
-      RefenaScope(
-        overrides: [
-          persistenceProvider.overrideWithValue(persistence),
-          nearbyDevicesProvider.overrideWithNotifier((_) => _TestNearbyDevices(persistence)),
-        ],
-        child: const MaterialApp(home: Scaffold(body: AndroidSyncTab())),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await _pumpSyncTab(tester, persistence);
 
     expect(find.text('DCIM'), findsOneWidget);
     expect(find.text('Pictures'), findsOneWidget);
-    expect(find.text('Test computer (192.168.1.2)'), findsOneWidget);
+    expect(find.text('Test computer'), findsOneWidget);
+    expect(find.text('192.168.1.2'), findsOneWidget);
     expect(pickerCalls, isEmpty);
 
     await tester.tap(find.byIcon(Icons.create_new_folder_outlined));
@@ -88,5 +104,32 @@ void main() {
     expect(pickerCalls, ['pickArchiveSourceDirectory']);
     expect(find.text(nestedFolder), findsOneWidget);
     expect(PhotoArchiveProfile.decode(persistence.profile).roots, ['DCIM', 'Pictures', nestedFolder]);
+  });
+
+  testWidgets('Sync labels do not overlap fields on a narrow display with larger text', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 780);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await _pumpSyncTab(tester, _TestPersistence(), textScaler: const TextScaler.linear(2.5));
+
+    final computerLabel = tester.getRect(find.text('Windows computer'));
+    final computerAlias = tester.getRect(find.text('Test computer'));
+    final computerIp = tester.getRect(find.text('192.168.1.2'));
+    expect(computerLabel.bottom, lessThanOrEqualTo(computerAlias.top));
+    expect(computerAlias.bottom, lessThanOrEqualTo(computerIp.top));
+
+    final exclusionField = find.byType(TextField);
+    await tester.ensureVisible(exclusionField);
+    await tester.pumpAndSettle();
+    final exclusionLabel = tester.getRect(find.text('Excluded folders'));
+    final exclusionBounds = tester.getRect(exclusionField);
+    final exclusionHelp = tester.getRect(find.text('One folder path per line, e.g. Pictures/Insta360'));
+    expect(exclusionLabel.bottom, lessThanOrEqualTo(exclusionBounds.top));
+    expect(exclusionBounds.bottom, lessThanOrEqualTo(exclusionHelp.top));
+    expect(find.text('Sync now').hitTestable(), findsOneWidget);
+    expect(find.text('Run a full comparison').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
