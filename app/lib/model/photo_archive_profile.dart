@@ -87,6 +87,25 @@ List<String> parsePhotoArchiveExclusions(String input) {
   return paths.values.toList()..sort((a, b) => _foldPath(a).compareTo(_foldPath(b)));
 }
 
+String appendPhotoArchiveExclusion(String input, String directory) {
+  if (directory != directory.trim() || directory.contains('\n') || directory.contains('\r')) {
+    throw FormatException('The folder name cannot be represented by one exclusion line', directory);
+  }
+  final path = _normalizeFolder(directory);
+  final key = _foldPath(path);
+  for (final line in const LineSplitter().convert(input)) {
+    try {
+      if (_foldPath(_normalizeFolder(line.trim())) == key) {
+        return input;
+      }
+    } on FormatException {
+      // Leave unfinished or invalid manual entries in the editor for the user to fix.
+    }
+  }
+  final separator = input.isEmpty || input.endsWith('\n') || input.endsWith('\r') ? '' : '\n';
+  return '$input$separator$path';
+}
+
 String _normalizeFolder(String input) {
   final path = input.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
   final parts = path.split('/');

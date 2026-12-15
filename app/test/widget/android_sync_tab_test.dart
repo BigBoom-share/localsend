@@ -106,6 +106,36 @@ void main() {
     expect(PhotoArchiveProfile.decode(persistence.profile).roots, ['DCIM', 'Pictures', nestedFolder]);
   });
 
+  testWidgets('Excluded folder picker appends to manual input and preserves it on cancel or duplicate', (tester) async {
+    const channel = MethodChannel('org.localsend.localsend_app/localsend');
+    const draft = '  pictures\\Insta360/ \n../unfinished';
+    const newDirectory = 'DCIM/影石 导出';
+    final picks = <String?>[null, 'Pictures/Insta360', newDirectory].iterator;
+    final persistence = _TestPersistence();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'pickArchiveSourceDirectory');
+      expect(picks.moveNext(), isTrue);
+      return picks.current;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await _pumpSyncTab(tester, persistence);
+    final field = find.byType(TextField);
+    await tester.ensureVisible(field);
+    await tester.enterText(field, draft);
+    final choose = find.text('Choose excluded folder');
+    for (final expected in [draft, draft, '$draft\n$newDirectory']) {
+      await tester.ensureVisible(choose);
+      await tester.tap(choose);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, expected);
+    }
+    expect(persistence.profile, isNull);
+    expect(find.text('DCIM'), findsOneWidget);
+    expect(find.text('Pictures'), findsOneWidget);
+  });
+
   testWidgets('Sync labels do not overlap fields on a narrow display with larger text', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 780);

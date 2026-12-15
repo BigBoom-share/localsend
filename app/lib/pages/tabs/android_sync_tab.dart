@@ -32,10 +32,10 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
   String? _fingerprint;
   bool _initialized = false;
   bool _busy = false;
-  bool _changingSources = false;
+  bool _editingFolders = false;
   String? _error;
 
-  bool get _locked => _busy || _changingSources;
+  bool get _locked => _busy || _editingFolders;
 
   @override
   bool get wantKeepAlive => true;
@@ -163,7 +163,7 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
                           title: Text(root, style: theme.textTheme.bodyLarge),
                           trailing: IconButton(
                             tooltip: photoArchiveText('Remove folder', '移除文件夹'),
-                            onPressed: _locked ? null : () => _changeSources(replace: _roots.where((path) => path != root).toList()),
+                            onPressed: _locked ? null : () => _changeFolders(replace: _roots.where((path) => path != root).toList()),
                             icon: const Icon(Icons.remove_circle_outline, size: 20),
                           ),
                         ),
@@ -173,13 +173,13 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
                         spacing: 4,
                         children: [
                           TextButton.icon(
-                            onPressed: _locked ? null : () => _changeSources(),
+                            onPressed: _locked ? null : () => _changeFolders(),
                             icon: const Icon(Icons.create_new_folder_outlined, size: 19),
                             label: Text(photoArchiveText('Add folder', '添加文件夹')),
                           ),
                           if (!listEquals(_roots, photoArchiveRoots))
                             TextButton(
-                              onPressed: _locked ? null : () => _changeSources(replace: photoArchiveRoots),
+                              onPressed: _locked ? null : () => _changeFolders(replace: photoArchiveRoots),
                               child: Text(photoArchiveText('Restore defaults', '恢复默认')),
                             ),
                         ],
@@ -189,7 +189,19 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
                 ),
               ),
               const SizedBox(height: 18),
-              Text(photoArchiveText('Excluded folders', '排除目录'), style: sectionStyle),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(photoArchiveText('Excluded folders', '排除目录'), style: sectionStyle),
+                  TextButton.icon(
+                    onPressed: _locked ? null : () => _changeFolders(exclude: true),
+                    icon: const Icon(Icons.folder_open_outlined, size: 19),
+                    label: Text(photoArchiveText('Choose excluded folder', '选择排除目录')),
+                  ),
+                ],
+              ),
               const SizedBox(height: 6),
               Semantics(
                 label: photoArchiveText('Excluded folders', '排除目录'),
@@ -278,18 +290,29 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
     }
   }
 
-  Future<void> _changeSources({List<String>? replace}) async {
+  Future<void> _changeFolders({List<String>? replace, bool exclude = false}) async {
     if (_locked) {
       return;
     }
     final persistence = context.ref.read(persistenceProvider);
     setState(() {
-      _changingSources = true;
+      _editingFolders = true;
       _error = null;
     });
     try {
       final picked = replace == null ? await android_channel.pickArchiveSourceDirectory() : null;
       if (!mounted || (replace == null && picked == null)) {
+        return;
+      }
+      if (exclude) {
+        final previous = _exclusions.text;
+        final updated = appendPhotoArchiveExclusion(previous, picked!);
+        if (updated != previous) {
+          _exclusions.value = TextEditingValue(
+            text: updated,
+            selection: TextSelection.collapsed(offset: updated.length),
+          );
+        }
         return;
       }
       final roots = normalizePhotoArchiveRoots(replace ?? [..._roots, picked!]);
@@ -304,14 +327,19 @@ class _AndroidSyncTabState extends State<AndroidSyncTab> with AutomaticKeepAlive
     } catch (error, stack) {
       _logger.warning('Could not change sync folders', error, stack);
       if (mounted) {
-        final message = error is PlatformException && error.code == 'ARCHIVE_UNSUPPORTED'
-            ? photoArchiveText('Sync requires Android 11 or later.', '同步需要 Android 11 或更新版本。')
-            : photoArchiveText('Choose a folder under internal storage.', '请选择手机内部存储中的文件夹。');
+        final message = switch (error) {
+          PlatformException(code: 'ARCHIVE_UNSUPPORTED') => photoArchiveText('Sync requires Android 11 or later.', '同步需要 Android 11 或更新版本。'),
+          FormatException() when exclude => photoArchiveText(
+            'This path cannot be added to the exclusions. Choose another folder.',
+            '此路径无法加入排除目录，请选择其他文件夹。',
+          ),
+          _ => photoArchiveText('Choose a folder under internal storage.', '请选择手机内部存储中的文件夹。'),
+        };
         setState(() => _error = message);
       }
     } finally {
       if (mounted) {
-        setState(() => _changingSources = false);
+        setState(() => _editingFolders = false);
       }
     }
   }

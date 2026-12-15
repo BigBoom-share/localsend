@@ -9,6 +9,15 @@ void main() {
     );
   });
 
+  test('adds a picked folder without reformatting the draft or adding an equivalent path', () {
+    const draft = '  pictures\\Insta360/ \r\n../unfinished\r\n';
+    expect(appendPhotoArchiveExclusion(draft, 'Pictures/Insta360'), draft);
+    expect(appendPhotoArchiveExclusion(draft, 'DCIM/影石 原片'), '${draft}DCIM/影石 原片');
+    expect(appendPhotoArchiveExclusion('', 'DCIM/DJI Export'), 'DCIM/DJI Export');
+    expect(appendPhotoArchiveExclusion('Pictures/Insta360', 'DCIM/DJI Export'), 'Pictures/Insta360\nDCIM/DJI Export');
+    expect(() => appendPhotoArchiveExclusion(draft, 'DCIM/Folder '), throwsFormatException);
+  });
+
   test('rejects absolute and traversing folder paths', () {
     for (final path in ['Pictures/../DCIM', '/Pictures/Test', 'C:\\Pictures', 'Pictures//Test']) {
       expect(() => parsePhotoArchiveExclusions(path), throwsFormatException);
