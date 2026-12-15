@@ -79,6 +79,7 @@ const _networkBlacklistKey = 'ls_network_blacklist';
 const _timeoutKey = 'ls_timeout';
 const _multicastGroupKey = 'ls_multicast_group';
 const _destinationKey = 'ls_destination';
+const _photoArchiveDestinationKey = 'ls_photo_archive_destination';
 const _saveToGallery = 'ls_save_to_gallery';
 const _saveToHistory = 'ls_save_to_history';
 const _quickSave = 'ls_quick_save'; // a QuickSaveMode; was a bool until storage version 2 ('ls_quick_save_from_favorites' is merged into this key)
@@ -432,6 +433,24 @@ class PersistenceService {
     }
   }
 
+  ({String path, String id})? getPhotoArchiveDestination() {
+    final saved = _prefs.getStringList(_photoArchiveDestinationKey);
+    return saved?.length == 2 ? (path: saved![0], id: saved[1]) : null;
+  }
+
+  Future<void> setPhotoArchiveDestination(String? path) async {
+    final current = getPhotoArchiveDestination();
+    if (current?.path == path) {
+      return;
+    }
+    final saved = path == null
+        ? await _prefs.remove(_photoArchiveDestinationKey)
+        : await _prefs.setStringList(_photoArchiveDestinationKey, [path, const Uuid().v4()]);
+    if (!saved) {
+      throw StateError('Could not save the photo archive destination');
+    }
+  }
+
   bool isSaveToGallery() {
     return _prefs.getBool(_saveToGallery) ?? true;
   }
@@ -598,6 +617,14 @@ class PersistenceService {
 
   Future<void> setWhatsNew(String version) async {
     await _prefs.setString(_whatsNewKey, version);
+  }
+
+  String? getPhotoArchiveProfile() => _prefs.getString('ls_photo_archive_profile');
+
+  Future<void> setPhotoArchiveProfile(String profile) async {
+    if (!await _prefs.setString('ls_photo_archive_profile', profile)) {
+      throw StateError('Could not save the photo backup profile');
+    }
   }
 
   Future<void> clear() async {

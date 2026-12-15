@@ -1,5 +1,6 @@
 package org.localsend.localsend_app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentResolver
@@ -10,8 +11,10 @@ import android.database.Cursor
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
@@ -30,6 +33,7 @@ private const val REQUEST_CODE_PICK_DIRECTORY = 1
 private const val REQUEST_CODE_PICK_DIRECTORY_PATH = 2
 private const val REQUEST_CODE_PICK_FILE = 3
 private const val REQUEST_CODE_LOCAL_NETWORK = 4
+private const val REQUEST_CODE_ARCHIVE_MEDIA = 5
 
 // Not available as a constant in compileSdk 36.
 private const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -38,6 +42,7 @@ private const val API_LEVEL_ANDROID_17 = 37
 class MainActivity : FlutterActivity() {
     private var pendingResult: MethodChannel.Result? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingArchivePermissionResult: MethodChannel.Result? = null
 
     /// share_handler drops share intents arriving via onNewIntent while the Dart side
     /// is not subscribed to its media stream yet, which happens when this singleTask
@@ -131,6 +136,10 @@ class MainActivity : FlutterActivity() {
                     result.success(getDownloadsDirectory())
                 }
 
+                "requestArchiveMediaAccess" -> requestArchiveMediaAccess(result)
+
+                "queryArchiveMedia" -> queryArchiveMedia(call, result)
+
                 "requestLocalNetworkPermission" -> {
                     if (hasLocalNetworkPermission()) {
                         result.success(true)
@@ -159,6 +168,77 @@ class MainActivity : FlutterActivity() {
             pendingPermissionResult?.success(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
             pendingPermissionResult = null
         }
+        if (requestCode == REQUEST_CODE_ARCHIVE_MEDIA) {
+            val granted = archiveMediaPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+            pendingArchivePermissionResult?.success(granted)
+            pendingArchivePermissionResult = null
+        }
+    }
+
+    private fun archiveMediaPermissions(): List<String> {
+        val mediaPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            listOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        return mediaPermissions + Manifest.permission.ACCESS_MEDIA_LOCATION
+    }
+
+    private fun requestArchiveMediaAccess(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.error("ARCHIVE_UNSUPPORTED", "Photo archive requires Android 11 or later.", null)
+            return
+        }
+        val missing = archiveMediaPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            result.success(true)
+            return
+        }
+        if (pendingArchivePermissionResult != null) {
+            result.error("ARCHIVE_PERMISSION_PENDING", "A request for media access is already in progress.", null)
+            return
+        }
+
+        // A partial library grant must not be mistaken for full access on Android 14+.
+        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            (Manifest.permission.READ_MEDIA_IMAGES in missing || Manifest.permission.READ_MEDIA_VIDEO in missing)
+        ) {
+            missing + Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        } else {
+            missing
+        }
+        pendingArchivePermissionResult = result
+        requestPermissions(permissions.toTypedArray(), REQUEST_CODE_ARCHIVE_MEDIA)
+    }
+
+    private fun queryArchiveMedia(call: MethodCall, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.error("ARCHIVE_UNSUPPORTED", "Photo archive requires Android 11 or later.", null)
+            return
+        }
+        val archiveContext = applicationContext
+        val permissions = archiveMediaPermissions()
+        if (permissions.any { archiveContext.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+            result.error("ARCHIVE_PERMISSION_REQUIRED", "Photo archive needs full access to photos, videos, and original metadata.", null)
+            return
+        }
+        val roots = call.argument<List<String>>("roots").orEmpty()
+        val excludedDirectories = call.argument<List<String>>("excludedDirectories").orEmpty()
+        val version = call.argument<String>("version")
+        val generation = call.argument<Number>("generation")?.toLong()
+        Thread({
+            try {
+                val snapshot = readArchiveMedia(archiveContext, roots, excludedDirectories, version, generation)
+                if (permissions.any { archiveContext.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+                    throw SecurityException("Archive media permission changed.")
+                }
+                result.success(snapshot)
+            } catch (e: SecurityException) {
+                result.error("ARCHIVE_PERMISSION_REQUIRED", "Access to the media library changed while reading it.", null)
+            } catch (e: Exception) {
+                result.error("ARCHIVE_QUERY_FAILED", e.message, null)
+            }
+        }, "LocalSend photo archive").start()
     }
 
     /// Absolute path of the shared "Download" directory (usually /storage/emulated/0/Download).
@@ -202,22 +282,30 @@ class MainActivity : FlutterActivity() {
         }
 
         try {
-            val parcelFileDescriptor = contentResolver.openFileDescriptor(uri, "r")
-            if (parcelFileDescriptor == null) {
+            val descriptor = openReadOnlyDescriptor(uri)
+            if (descriptor == null) {
                 result.error("OPEN_FAILED", "The content provider did not return a file descriptor", null)
                 return
             }
-
-            // Ownership of the detached descriptor is transferred to the caller. It must be
-            // closed by Rust (or whichever native consumer receives it) after use.
-            parcelFileDescriptor.use {
-                result.success(it.detachFd())
-            }
+            result.success(descriptor)
         } catch (e: SecurityException) {
             result.error("PERMISSION_DENIED", e.message ?: "Permission denied for content URI", null)
         } catch (e: Exception) {
             result.error("OPEN_FAILED", e.message ?: "Failed to open content URI", null)
         }
+    }
+
+    /// Ownership of the detached descriptor is transferred to the native caller.
+    private fun openReadOnlyDescriptor(uri: Uri): Int? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && uri.authority == MediaStore.AUTHORITY && MediaStore.getRequireOriginal(uri)) {
+            // The URI requests unredacted metadata. Also prevent compatible-media transcoding.
+            val options = Bundle().apply { putBoolean(MediaStore.EXTRA_ACCEPT_ORIGINAL_MEDIA_FORMAT, true) }
+            return contentResolver.openTypedAssetFileDescriptor(uri, "*/*", options)?.use { asset ->
+                check(asset.startOffset == 0L) { "The media provider returned a file segment." }
+                asset.parcelFileDescriptor.detachFd()
+            }
+        }
+        return contentResolver.openFileDescriptor(uri, "r")?.use { it.detachFd() }
     }
 
     /// Creates a new file inside a SAF directory and opens it for writing.

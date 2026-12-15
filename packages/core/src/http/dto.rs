@@ -109,6 +109,7 @@ impl From<PrepareUploadRequestDto> for PrepareUploadRequestDtoV2 {
 pub struct PrepareUploadResult {
     pub status_code: u16,
     pub response: Option<PrepareUploadResponseDto>,
+    pub photo_archive_destination: Option<String>,
 }
 
 impl From<PrepareUploadResponseDtoV2> for PrepareUploadResponseDto {
@@ -125,6 +126,7 @@ impl From<crate::http::dto_v2::PrepareUploadResultV2> for PrepareUploadResult {
         PrepareUploadResult {
             status_code: v2.status_code,
             response: v2.response.map(|r| r.into()),
+            photo_archive_destination: v2.photo_archive_destination,
         }
     }
 }

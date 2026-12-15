@@ -90,6 +90,48 @@ Future<FileSaveTarget> prepareFileSaveTarget({
   );
 }
 
+String normalizePhotoArchiveName(String fileName) {
+  final parts = sanitizeRelativeName(fileName.replaceAll('\\', '/'));
+  if (parts.length < 2 || !const {'DCIM', 'Pictures'}.contains(parts.first)) {
+    throw const FormatException('Photo archive paths must be inside DCIM or Pictures');
+  }
+  return parts.join('/');
+}
+
+/// Rejects a subdirectory redirected by a link or a junction. When the whole
+/// directory does not exist yet, validate the closest existing ancestor first.
+Future<String> resolvePhotoArchiveDirectory(String canonicalRoot, String relativeDirectory, {bool create = false}) async {
+  final directory = p.join(canonicalRoot, relativeDirectory);
+  if (!p.isWithin(canonicalRoot, directory)) {
+    throw const FormatException('Photo archive path is outside the selected directory');
+  }
+
+  var existing = directory;
+  while (await FileSystemEntity.type(existing, followLinks: false) == FileSystemEntityType.notFound) {
+    if (p.equals(existing, canonicalRoot)) {
+      throw FileSystemException('The selected photo archive directory is unavailable', canonicalRoot);
+    }
+    existing = p.dirname(existing);
+  }
+  if (!p.equals(await Directory(existing).resolveSymbolicLinks(), existing)) {
+    throw FileSystemException('Photo archive directory is redirected by a link', existing);
+  }
+  if (create) {
+    await Directory(directory).create(recursive: true);
+    if (!p.equals(await Directory(directory).resolveSymbolicLinks(), directory)) {
+      throw FileSystemException('Photo archive directory is redirected by a link', directory);
+    }
+  }
+  return directory;
+}
+
+Future<FileSaveTarget> preparePhotoArchiveTarget(String canonicalRoot, String fileName) async {
+  final relative = normalizePhotoArchiveName(fileName);
+  final directory = await resolvePhotoArchiveDirectory(canonicalRoot, p.dirname(relative), create: true);
+  final destination = p.join(directory, p.basename(relative));
+  return FileSaveTarget(path: destination, fileDescriptor: null, displayPath: destination);
+}
+
 /// Prepares [target] for another attempt at the same file, e.g. after the
 /// previous attempt was rejected because of a checksum mismatch.
 ///

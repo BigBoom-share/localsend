@@ -4,8 +4,8 @@ use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 pub use localsend::http::client::{ClientError, LsHttpClientVersion};
 pub use localsend::http::dto::{
-    PrepareUploadRequestDto, PrepareUploadResponseDto, PrepareUploadResult,
-    RegisterDto, RegisterResponseDto,
+    PrepareUploadRequestDto, PrepareUploadResponseDto, PrepareUploadResult, RegisterDto,
+    RegisterResponseDto,
 };
 use localsend::model::discovery::ProtocolType;
 use localsend::util::error::ErrorChain;
@@ -267,6 +267,7 @@ pub enum _LsHttpClientVersion {
 pub struct _PrepareUploadResult {
     pub status_code: u16,
     pub response: Option<PrepareUploadResponseDto>,
+    pub photo_archive_destination: Option<String>,
 }
 
 pub struct ResultWithPublicKeyRegisterResponseDto {

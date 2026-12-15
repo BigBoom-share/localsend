@@ -1675,6 +1675,7 @@ fn wire__crate__api__server__RsHttpServer_respond_file_upload_impl(
             let api_path = <Option<String>>::sse_decode(&mut deserializer);
             let api_file_descriptor = <Option<i32>>::sse_decode(&mut deserializer);
             let api_file_size = <u64>::sse_decode(&mut deserializer);
+            let api_photo_archive = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, ()>(
@@ -1705,6 +1706,7 @@ fn wire__crate__api__server__RsHttpServer_respond_file_upload_impl(
                                 api_path,
                                 api_file_descriptor,
                                 api_file_size,
+                                api_photo_archive,
                             )
                             .await;
                         })?;
@@ -1803,7 +1805,9 @@ fn wire__crate__api__server__RsHttpServer_respond_prepare_upload_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<RsHttpServer>,
             >>::sse_decode(&mut deserializer);
+            let api_session_id = <Option<String>>::sse_decode(&mut deserializer);
             let api_accepted_file_ids = <Option<Vec<String>>>::sse_decode(&mut deserializer);
+            let api_photo_archive_destination = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1827,7 +1831,9 @@ fn wire__crate__api__server__RsHttpServer_respond_prepare_upload_impl(
                         let api_that_guard = api_that_guard.unwrap();
                         let output_ok = crate::api::server::RsHttpServer::respond_prepare_upload(
                             &*api_that_guard,
+                            api_session_id,
                             api_accepted_file_ids,
+                            api_photo_archive_destination,
                         )
                         .await?;
                         Ok(output_ok)
@@ -3483,6 +3489,7 @@ const _: fn() = || {
         let PrepareUploadResult = None::<crate::api::http::PrepareUploadResult>.unwrap();
         let _: u16 = PrepareUploadResult.status_code;
         let _: Option<crate::api::model::PrepareUploadResponseDto> = PrepareUploadResult.response;
+        let _: Option<String> = PrepareUploadResult.photo_archive_destination;
     }
     {
         let RegisterDto = None::<crate::api::model::RegisterDto>.unwrap();
@@ -4507,9 +4514,11 @@ impl SseDecode for crate::api::http::PrepareUploadResult {
         let mut var_statusCode = <u16>::sse_decode(deserializer);
         let mut var_response =
             <Option<crate::api::model::PrepareUploadResponseDto>>::sse_decode(deserializer);
+        let mut var_photoArchiveDestination = <Option<String>>::sse_decode(deserializer);
         return crate::api::http::PrepareUploadResult {
             status_code: var_statusCode,
             response: var_response,
+            photo_archive_destination: var_photoArchiveDestination,
         };
     }
 }
@@ -6001,6 +6010,10 @@ impl flutter_rust_bridge::IntoDart for FrbWrapper<crate::api::http::PrepareUploa
         [
             self.0.status_code.into_into_dart().into_dart(),
             self.0.response.into_into_dart().into_dart(),
+            self.0
+                .photo_archive_destination
+                .into_into_dart()
+                .into_dart(),
         ]
         .into_dart()
     }
@@ -7608,6 +7621,7 @@ impl SseEncode for crate::api::http::PrepareUploadResult {
             self.response,
             serializer,
         );
+        <Option<String>>::sse_encode(self.photo_archive_destination, serializer);
     }
 }
 

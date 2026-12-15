@@ -96,6 +96,24 @@ void main() {
       p.join(destination.path, 'sub_dir', 'file.txt'),
     );
   });
+
+  test('archive paths preserve first-level images and refuse paths outside the media roots', () {
+    expect(normalizePhotoArchiveName('Pictures/image.png'), 'Pictures/image.png');
+    expect(normalizePhotoArchiveName('DCIM\\Camera\\video.mp4'), 'DCIM/Camera/video.mp4');
+    expect(() => normalizePhotoArchiveName('Movies/video.mp4'), throwsFormatException);
+    expect(() => normalizePhotoArchiveName('Pictures/../image.png'), throwsA('Path traversal detected'));
+  });
+
+  test('archive target preserves the exact path without altering an existing photo', () async {
+    final root = await destination.resolveSymbolicLinks();
+    final existing = File(p.join(root, 'Pictures', 'image.png'))..createSync(recursive: true);
+    existing.writeAsStringSync('previous copy');
+
+    final target = await preparePhotoArchiveTarget(root, 'Pictures/image.png');
+    expect(target.path, existing.path);
+    expect(await existing.readAsString(), 'previous copy');
+    expect(Directory(p.dirname(existing.path)).listSync().single.path, existing.path);
+  });
 }
 
 String jsonish(String value) => value.isEmpty ? '<empty>' : value.replaceAll('\u0000', r'\0');

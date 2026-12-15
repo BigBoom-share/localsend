@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/model/photo_archive_profile.dart';
 import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/model/state/send/send_session_state.dart';
 import 'package:localsend_app/model/state/send/sending_file.dart';
@@ -14,6 +15,7 @@ import 'package:localsend_app/provider/http_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/message_preview.dart';
+import 'package:localsend_app/util/photo_archive_text.dart';
 import 'package:localsend_app/widget/dialogs/pin_dialog.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
@@ -59,6 +61,8 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
   /// Session ID -> Cancel token
   final _prepareUploadCancelTokens = <String, rust_cancel.RsCancellationToken>{};
 
+  final _photoArchiveSessions = <String, _PhotoArchiveConfirmation>{};
+
   @override
   Map<String, SendSessionState> init() {
     return {};
@@ -89,11 +93,20 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     required Device target,
     required List<CrossFile> files,
     required bool background,
+    String? expectedPhotoArchiveDestination,
+    Future<void> Function(String destination, int uploaded, int existing)? onPhotoArchiveConfirmed,
   }) async {
+    if (onPhotoArchiveConfirmed != null && !target.https) {
+      throw ArgumentError('Photo backup requires HTTPS');
+    }
     // Pinned to the device the user picked, so the request is not sent at all
     // if someone else answers on that address.
     final client = ref.read(httpProvider).pinnedTo(target.fingerprint);
     final sessionId = _uuid.v4();
+    final archive = onPhotoArchiveConfirmed == null ? null : _PhotoArchiveConfirmation(onPhotoArchiveConfirmed);
+    if (archive != null) {
+      _photoArchiveSessions[sessionId] = archive;
+    }
     final createChecksums = ref.read(settingsProvider).createChecksums;
 
     // The ids are assigned upfront, so the checksums calculated below
@@ -242,7 +255,8 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
         hasWebInterface: originDevice.download,
       ),
       files: {
-        for (final entry in requestState.files.entries) entry.key: entry.value.file.toRust(),
+        for (final entry in requestState.files.entries)
+          entry.key: entry.value.file.toRust(fileNameOverride: archive == null ? null : '$photoArchivePrefix${entry.value.file.fileName}'),
       },
     );
 
@@ -314,7 +328,13 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
               state = state.updateSession(
                 sessionId: sessionId,
                 state: (s) => s?.copyWith(
-                  status: SessionStatus.declined,
+                  status: archive == null ? SessionStatus.declined : SessionStatus.finishedWithErrors,
+                  errorMessage: archive == null
+                      ? null
+                      : photoArchiveText(
+                          'The computer did not accept the backup. Check the archive folder and accept the request.',
+                          '电脑未接受备份。请检查照片归档目录，并在电脑上接受请求。',
+                        ),
                 ),
               );
               return;
@@ -381,6 +401,34 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       return;
     }
 
+    if (archive != null) {
+      final destination = response.photoArchiveDestination;
+      final acceptedFiles = response.response?.files;
+      final validResponse = switch (response.statusCode) {
+        204 => response.response == null,
+        200 => acceptedFiles != null && acceptedFiles.isNotEmpty && acceptedFiles.keys.every(requestState.files.containsKey),
+        _ => false,
+      };
+      if (destination == null ||
+          destination.isEmpty ||
+          !validResponse ||
+          (expectedPhotoArchiveDestination != null && expectedPhotoArchiveDestination != destination)) {
+        final remoteSessionId = response.response?.sessionId;
+        if (remoteSessionId != null) {
+          unawaited(_notifyReceiverCancel(target, remoteSessionId));
+        }
+        final message = destination == null || destination.isEmpty || !validResponse
+            ? photoArchiveText('Enable Photo backup on the receiving Windows app and try again.', '请在 Windows 接收端开启照片备份，然后重试。')
+            : photoArchiveText('The backup folder changed. Run a full comparison to continue.', '电脑上的备份文件夹已更改。请运行一次完整核对。');
+        state = state.updateSession(
+          sessionId: sessionId,
+          state: (s) => s?.copyWith(status: SessionStatus.finishedWithErrors, errorMessage: message),
+        );
+        return;
+      }
+      archive.destination = destination;
+    }
+
     final Map<String, String> fileMap;
     if (response.statusCode == 204) {
       // Nothing selected
@@ -409,6 +457,9 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     }
 
     if (fileMap.isEmpty) {
+      if (archive != null && !await _confirmPhotoArchive(sessionId, archive, uploaded: 0, existing: files.length)) {
+        return;
+      }
       // receiver has nothing selected
       state = state.updateSession(
         sessionId: sessionId,
@@ -444,7 +495,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     );
 
     if (state[sessionId]?.background == false) {
-      final background = ref.read(settingsProvider).sendMode == SendMode.multiple;
+      final background = archive == null && ref.read(settingsProvider).sendMode == SendMode.multiple;
 
       unawaited(
         // ignore: use_build_context_synchronously
@@ -482,6 +533,25 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     TransferNotification.start(sessionId: sessionId, receiving: false);
 
     await _sendLoop(sessionId, sendingFiles);
+  }
+
+  Future<bool> _confirmPhotoArchive(String sessionId, _PhotoArchiveConfirmation archive, {required int uploaded, required int existing}) {
+    return archive.recording ??= _savePhotoArchiveCheckpoint(sessionId, () => archive.confirm(archive.destination!, uploaded, existing));
+  }
+
+  Future<bool> _savePhotoArchiveCheckpoint(String sessionId, Future<void> Function() save) async {
+    try {
+      await save();
+      return true;
+    } catch (error, stack) {
+      _logger.warning('Could not save the photo backup checkpoint', error, stack);
+      final message = photoArchiveText('Could not save backup progress. Run the backup again to confirm it.', '无法保存备份进度，请重新备份以核对结果。');
+      state = state.updateSession(
+        sessionId: sessionId,
+        state: (s) => s?.copyWith(status: SessionStatus.finishedWithErrors, errorMessage: message),
+      );
+      return false;
+    }
   }
 
   /// Tells the discovery whether [target] could be reached at the address it
@@ -556,10 +626,10 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       files: files.values.toList(),
     );
 
-    _finish(sessionId: sessionId);
+    await _finish(sessionId: sessionId);
   }
 
-  void _finish({required String sessionId}) {
+  Future<void> _finish({required String sessionId}) async {
     final sessionState = state[sessionId];
     if (sessionState == null) {
       return;
@@ -571,7 +641,19 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     if (state[sessionId]!.status != SessionStatus.sending) {
       _logger.info('Transfer was canceled.');
     } else {
-      final hasError = ref.read(fileTransferProvider).getStatuses(sessionId).any((status) => status == FileStatus.failed);
+      final statuses = ref.read(fileTransferProvider).getStatuses(sessionId);
+      final archive = _photoArchiveSessions[sessionId];
+      var hasError = statuses.any((status) => status == FileStatus.failed);
+      if (archive != null && !hasError) {
+        hasError = statuses.length != sessionState.files.length || !statuses.isFinishedOrSkipped;
+        if (!hasError) {
+          final uploaded = statuses.where((status) => status == FileStatus.finished).length;
+          if (!await _confirmPhotoArchive(sessionId, archive, uploaded: uploaded, existing: statuses.length - uploaded) ||
+              state[sessionId]?.status != SessionStatus.sending) {
+            return;
+          }
+        }
+      }
       if (!hasError && sessionState.background == true) {
         // close session because everything is fine and it is in background
         closeSession(sessionId);
@@ -638,7 +720,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
 
     if (isRetry) {
       if (state[sessionId] != null && ref.read(fileTransferProvider).getStatuses(sessionId).isFinishedOrError) {
-        _finish(sessionId: sessionId);
+        await _finish(sessionId: sessionId);
       }
     }
   }
@@ -844,8 +926,9 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     TransferNotification.stop(sessionId);
     _hashCancelTokens.remove(sessionId)?.cancel();
     _prepareUploadCancelTokens.remove(sessionId)?.cancel();
+    final wasPhotoArchive = _photoArchiveSessions.remove(sessionId) != null;
     state = state.removeSession(ref, sessionId);
-    if (sessionState.status == SessionStatus.finished && ref.read(settingsProvider).sendMode == SendMode.single) {
+    if (!wasPhotoArchive && sessionState.status == SessionStatus.finished && ref.read(settingsProvider).sendMode == SendMode.single) {
       // clear selected files
       ref.redux(selectedSendingFilesProvider).dispatch(ClearSelectionAction());
     }
@@ -863,6 +946,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       cancelToken.cancel();
     }
     _prepareUploadCancelTokens.clear();
+    _photoArchiveSessions.clear();
     state = {};
     ref.notifier(fileTransferProvider).removeAllSessions();
   }
@@ -873,6 +957,14 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
       state: (s) => s?.copyWith(background: background),
     );
   }
+}
+
+class _PhotoArchiveConfirmation {
+  final Future<void> Function(String destination, int uploaded, int existing) confirm;
+  String? destination;
+  Future<bool>? recording;
+
+  _PhotoArchiveConfirmation(this.confirm);
 }
 
 extension on Map<String, SendSessionState> {

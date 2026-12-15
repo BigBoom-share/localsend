@@ -187,6 +187,7 @@ impl LsHttpClientV3 {
                 return Ok(http::dto::PrepareUploadResult {
                     status_code: status.as_u16(),
                     response: None,
+                    photo_archive_destination: None,
                 });
             }
 
@@ -195,6 +196,7 @@ impl LsHttpClientV3 {
             Ok(http::dto::PrepareUploadResult {
                 status_code: status.as_u16(),
                 response: Some(body),
+                photo_archive_destination: None,
             })
         };
 

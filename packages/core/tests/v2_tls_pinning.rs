@@ -14,11 +14,13 @@ use localsend::http::server::{start_with_port, ServerConfigV2, TlsConfig};
 use localsend::http::state::ClientInfo;
 use localsend::model::discovery::ProtocolType;
 use localsend::model::transfer::FileDto;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 /// A generated self-signed certificate, as LocalSend peers use them.
 struct Identity {
@@ -59,6 +61,14 @@ async fn start_tls_server(identity: &Identity) -> TestServer {
 /// Starts a test server over TLS, optionally with the web pages enabled
 /// (which makes the client certificate optional).
 async fn start_tls_server_with_web(identity: &Identity, web: WebConfig) -> TestServer {
+    start_tls_server_with_archive(identity, web, None).await
+}
+
+async fn start_tls_server_with_archive(
+    identity: &Identity,
+    web: WebConfig,
+    archive: Option<(Uuid, PathBuf)>,
+) -> TestServer {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let prepare_uploads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let sender_fingerprints: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -89,13 +99,35 @@ async fn start_tls_server_with_web(identity: &Identity, web: WebConfig) -> TestS
                             .lock()
                             .await
                             .extend(files.keys().cloned().collect::<Vec<_>>());
-                        let _ = decision_tx.send(PrepareUploadDecisionV2::Accept(
-                            files.keys().cloned().collect(),
-                        ));
+                        let decision = match &archive {
+                            Some((destination, directory)) => {
+                                PrepareUploadDecisionV2::AcceptPhotoArchive {
+                                    ids: files
+                                        .keys()
+                                        .filter(|id| !directory.join(id).is_file())
+                                        .cloned()
+                                        .collect(),
+                                    destination: *destination,
+                                }
+                            }
+                            None => {
+                                PrepareUploadDecisionV2::Accept(files.keys().cloned().collect())
+                            }
+                        };
+                        let _ = decision_tx.send(decision);
                     }
                     ServerEventV2::FileUpload {
                         file_id, target_tx, ..
                     } => {
+                        if let Some((_, directory)) = &archive {
+                            let (result_tx, _) = oneshot::channel();
+                            let _ = target_tx.send(FileUploadTarget::PhotoArchive {
+                                path: directory.join(file_id),
+                                result_tx,
+                                progress_tx: None,
+                            });
+                            continue;
+                        }
                         let received = received.clone();
                         let (binary_tx, mut binary_rx) = mpsc::channel(16);
                         let (result_tx, result_rx) = oneshot::channel();
@@ -244,6 +276,91 @@ async fn upload_bytes(
         .await;
 
     (result, sent.load(Ordering::Relaxed))
+}
+
+#[tokio::test]
+async fn photo_archive_acknowledges_only_validated_and_published_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = Uuid::new_v4();
+    let server_identity = generate_identity();
+    let sender = generate_identity();
+    let server = start_tls_server_with_archive(
+        &server_identity,
+        WebConfig::default(),
+        Some((destination, directory.path().to_path_buf())),
+    )
+    .await;
+    let client = client(&sender, Some(&server_identity.fingerprint));
+    let prepare = |id| {
+        client.prepare_upload(
+            ProtocolType::Https,
+            "127.0.0.1",
+            server.port,
+            None,
+            prepare_upload_request(&sender, &[file_dto(id, 4)]),
+            None,
+            CancellationToken::new(),
+        )
+    };
+
+    let result = prepare("photo").await.unwrap();
+    assert_eq!(
+        result.photo_archive_destination,
+        Some(destination.to_string())
+    );
+    let response = result.response.unwrap();
+    let (upload, _) = upload_bytes(
+        &client,
+        server.port,
+        &response.session_id,
+        "photo",
+        &response.files["photo"],
+        b"12",
+    )
+    .await;
+    assert!(upload.is_err());
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+
+    let response = prepare("photo").await.unwrap().response.unwrap();
+    let path = directory.path().join("photo");
+    std::fs::write(&path, b"keep").unwrap();
+    let (upload, _) = upload_bytes(
+        &client,
+        server.port,
+        &response.session_id,
+        "photo",
+        &response.files["photo"],
+        b"new!",
+    )
+    .await;
+    assert!(upload.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+
+    let result = prepare("photo").await.unwrap();
+    assert_eq!(result.status_code, 204);
+    assert!(result.response.is_none());
+    assert_eq!(
+        result.photo_archive_destination,
+        Some(destination.to_string())
+    );
+
+    let response = prepare("other").await.unwrap().response.unwrap();
+    let (upload, _) = upload_bytes(
+        &client,
+        server.port,
+        &response.session_id,
+        "other",
+        &response.files["other"],
+        b"new!",
+    )
+    .await;
+    upload.unwrap();
+    assert_eq!(
+        std::fs::read(directory.path().join("other")).unwrap(),
+        b"new!"
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
 }
 
 /// The happy path: the pinned fingerprint matches, so the transfer works.
@@ -505,7 +622,10 @@ async fn test_client_without_cert_cannot_claim_fingerprint() {
     })
     .await
     .expect("the authenticated register should arrive");
-    assert_eq!(*server.registers.lock().await, vec![peer.fingerprint.clone()]);
+    assert_eq!(
+        *server.registers.lock().await,
+        vec![peer.fingerprint.clone()]
+    );
 
     // A prepare-upload still reaches the application (browsers upload this
     // way), but as an anonymous sender, not as the claimed favorite.

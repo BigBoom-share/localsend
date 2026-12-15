@@ -113,6 +113,7 @@ pub struct PrepareUploadResponseDtoV2 {
 pub struct PrepareUploadResultV2 {
     pub status_code: u16,
     pub response: Option<PrepareUploadResponseDtoV2>,
+    pub photo_archive_destination: Option<String>,
 }
 
 /// Prepare download response DTO for v2.2 protocol (Download API).

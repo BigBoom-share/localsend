@@ -421,9 +421,11 @@ class IsolateHttpServerPrepareUploadDecisionAction extends ReduxAction<IsolateCo
   /// The receive configuration including the accepted file IDs.
   /// `null` declines the request.
   final HttpServerReceiveConfig? config;
+  final String sessionId;
 
   IsolateHttpServerPrepareUploadDecisionAction({
     required this.config,
+    required this.sessionId,
   });
 
   @override
@@ -439,6 +441,7 @@ class IsolateHttpServerPrepareUploadDecisionAction extends ReduxAction<IsolateCo
         data: IsolateTask(
           data: HttpServerPrepareUploadDecisionTask(
             config: config,
+            sessionId: sessionId,
           ),
         ),
       ),

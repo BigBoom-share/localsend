@@ -86,19 +86,25 @@ enum LsHttpClientVersion {
 class PrepareUploadResult {
   final int statusCode;
   final PrepareUploadResponseDto? response;
+  final String? photoArchiveDestination;
 
   const PrepareUploadResult({
     required this.statusCode,
     this.response,
+    this.photoArchiveDestination,
   });
 
   @override
-  int get hashCode => statusCode.hashCode ^ response.hashCode;
+  int get hashCode => statusCode.hashCode ^ response.hashCode ^ photoArchiveDestination.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is PrepareUploadResult && runtimeType == other.runtimeType && statusCode == other.statusCode && response == other.response;
+      other is PrepareUploadResult &&
+          runtimeType == other.runtimeType &&
+          statusCode == other.statusCode &&
+          response == other.response &&
+          photoArchiveDestination == other.photoArchiveDestination;
 }
 
 class ResultWithPublicKeyRegisterResponseDto {

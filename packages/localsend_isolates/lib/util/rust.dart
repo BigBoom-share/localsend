@@ -55,10 +55,10 @@ extension DeviceTypeExt on DeviceType {
 }
 
 extension FileDtoExt on FileDto {
-  rust_model.FileDto toRust() {
+  rust_model.FileDto toRust({String? fileNameOverride}) {
     return rust_model.FileDto(
       id: id,
-      fileName: fileName,
+      fileName: fileNameOverride ?? fileName,
       size: BigInt.from(size),
       fileType: lookupMimeType(fileName) ?? 'application/octet-stream',
       sha256: hash,

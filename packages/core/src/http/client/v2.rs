@@ -192,10 +192,17 @@ impl LsHttpClientV2 {
                 return res.into_error().await;
             }
 
+            let photo_archive_destination = res
+                .headers()
+                .get(crate::http::PHOTO_ARCHIVE_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| uuid::Uuid::parse_str(value).is_ok())
+                .map(str::to_owned);
             if status == StatusCode::NO_CONTENT {
                 return Ok(PrepareUploadResultV2 {
                     status_code: status.as_u16(),
                     response: None,
+                    photo_archive_destination,
                 });
             }
 
@@ -204,6 +211,7 @@ impl LsHttpClientV2 {
             Ok(PrepareUploadResultV2 {
                 status_code: status.as_u16(),
                 response: Some(body),
+                photo_archive_destination,
             })
         };
 

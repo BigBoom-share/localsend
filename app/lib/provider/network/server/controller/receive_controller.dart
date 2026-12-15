@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:localsend_app/model/photo_archive_profile.dart';
 import 'package:localsend_app/model/state/server/receive_session_state.dart';
 import 'package:localsend_app/model/state/server/receiving_file.dart';
 import 'package:localsend_app/pages/home_page.dart';
@@ -17,6 +18,7 @@ import 'package:localsend_app/provider/logging/discovery_logs_provider.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/network/server/server_utils.dart';
+import 'package:localsend_app/provider/photo_archive_destination_provider.dart';
 import 'package:localsend_app/provider/receive_history_provider.dart';
 import 'package:localsend_app/provider/security_provider.dart';
 import 'package:localsend_app/provider/selection/selected_receiving_files_provider.dart';
@@ -24,16 +26,20 @@ import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/native/directories.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/tray_helper.dart';
+import 'package:localsend_app/util/photo_archive_text.dart';
 import 'package:localsend_app/widget/dialogs/open_file_dialog.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
+import 'package:localsend_isolates/model/dto/file_dto.dart';
 import 'package:localsend_isolates/model/file_status.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/server.dart' show SessionEndReasonV2;
+import 'package:localsend_isolates/util/photo_archive_paths.dart';
 import 'package:localsend_isolates/util/rust.dart';
 import 'package:localsend_isolates/util/transfer_notification.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:routerino/routerino.dart';
@@ -47,6 +53,8 @@ final _logger = Logger('ReceiveController');
 /// the events handled here.
 class ReceiveController {
   final ServerUtils server;
+  ({String sessionId, String destinationId})? _photoArchive;
+  String? _checkingPhotoArchive;
 
   ReceiveController(this.server);
 
@@ -75,10 +83,8 @@ class ReceiveController {
     }
 
     final settings = server.ref.read(settingsProvider);
-    final destinationDir = settings.destination ?? await getDefaultDestinationDirectory();
-    final cacheDir = await getCacheDirectory();
     final sessionId = event.sessionId;
-    final files = {
+    var files = {
       for (final entry in event.files.entries) entry.key: entry.value.toDart(),
     };
 
@@ -90,6 +96,27 @@ class ReceiveController {
     final senderFavorite = senderFingerprint == null
         ? null
         : server.ref.read(favoritesProvider).firstWhereOrNull((e) => e.fingerprint == senderFingerprint);
+
+    final archiveRequested = files.values.any((file) => file.fileName.startsWith(photoArchivePrefix));
+    final archiveDestination = archiveRequested && defaultTargetPlatform == TargetPlatform.windows && settings.https && senderFingerprint != null
+        ? server.ref.read(photoArchiveDestinationProvider)
+        : null;
+    if (archiveRequested) {
+      try {
+        if (archiveDestination == null) {
+          throw StateError('Photo archiving requires HTTPS and a configured Windows archive folder');
+        }
+        final seenPaths = <String>{};
+        files = {for (final entry in files.entries) entry.key: _normalizeArchiveFile(entry.value, seenPaths)};
+        _photoArchive = (sessionId: sessionId, destinationId: archiveDestination.id);
+      } catch (error, stack) {
+        _logger.warning('Photo archive request rejected', error, stack);
+        server.ref.redux(parentIsolateProvider).dispatch(IsolateHttpServerPrepareUploadDecisionAction(config: null, sessionId: sessionId));
+        return;
+      }
+    }
+    final destinationDir = archiveDestination?.path ?? settings.destination ?? await getDefaultDestinationDirectory();
+    final cacheDir = archiveRequested ? destinationDir : await getCacheDirectory();
 
     _logger.info('Session Id: $sessionId');
     _logger.info('Destination Directory: $destinationDir');
@@ -192,6 +219,7 @@ class ReceiveController {
         showSenderInfo: session == null || session.sender.fingerprint.isNotEmpty,
         files: session?.files.values.map((f) => f.file).toList() ?? [],
         message: message,
+        photoArchive: archiveRequested,
         onAccept: () async {
           if (message != null) {
             // accept nothing
@@ -525,11 +553,61 @@ class ReceiveController {
       return;
     }
 
+    final archive = _photoArchive?.sessionId == session.sessionId ? _photoArchive : null;
+    if (archive != null) {
+      if (_checkingPhotoArchive == session.sessionId) {
+        return;
+      }
+      _checkingPhotoArchive = session.sessionId;
+      try {
+        final expectedNames = {for (final entry in session.files.entries) entry.key: entry.value.file.fileName};
+        if (!mapEquals(fileNameMap, expectedNames)) {
+          throw StateError('A photo archive batch must be accepted together');
+        }
+        fileNameMap = await _missingArchiveFiles(session.destinationDirectory, session.files.values.map((entry) => entry.file));
+        if (server.getStateOrNull()?.session?.sessionId != session.sessionId || server.getStateOrNull()?.session?.status != SessionStatus.waiting) {
+          return;
+        }
+        if (server.ref.read(photoArchiveDestinationProvider)?.id != archive.destinationId) {
+          throw StateError('The photo archive destination changed before acceptance');
+        }
+      } catch (error, stack) {
+        _logger.warning('Could not prepare the photo archive', error, stack);
+        final request = server.getStateOrNull()?.session;
+        if (request?.sessionId == session.sessionId && request?.status == SessionStatus.waiting) {
+          _failPhotoArchive(session, error);
+        }
+        return;
+      } finally {
+        if (_checkingPhotoArchive == session.sessionId) {
+          _checkingPhotoArchive = null;
+        }
+      }
+    }
+
     if (fileNameMap.isEmpty) {
       // nothing selected, the Rust server responds with 204 and creates no session
       // This usually happens for message transfers
-      server.ref.redux(parentIsolateProvider).dispatch(IsolateHttpServerPrepareUploadDecisionAction(config: _buildReceiveConfig(session, {})));
-      closeSession();
+      server.ref
+          .redux(parentIsolateProvider)
+          .dispatch(
+            IsolateHttpServerPrepareUploadDecisionAction(config: _buildReceiveConfig(session, {}), sessionId: session.sessionId),
+          );
+      if (archive == null) {
+        closeSession();
+      } else {
+        server.ref
+            .notifier(fileTransferProvider)
+            .setStatuses(
+              sessionId: session.sessionId,
+              statuses: {for (final id in session.files.keys) id: FileStatus.skipped},
+            );
+        server.setState(
+          (oldState) => oldState?.copyWith(
+            session: session.copyWith(status: SessionStatus.finished, endTime: DateTime.now().millisecondsSinceEpoch),
+          ),
+        );
+      }
       return;
     }
 
@@ -597,7 +675,9 @@ class ReceiveController {
     }
     server.ref
         .redux(parentIsolateProvider)
-        .dispatch(IsolateHttpServerPrepareUploadDecisionAction(config: _buildReceiveConfig(updatedSession, fileNameMap)));
+        .dispatch(
+          IsolateHttpServerPrepareUploadDecisionAction(config: _buildReceiveConfig(updatedSession, fileNameMap), sessionId: session.sessionId),
+        );
   }
 
   HttpServerReceiveConfig _buildReceiveConfig(ReceiveSessionState session, Map<String, String> fileNameMap) {
@@ -608,7 +688,27 @@ class ReceiveController {
       cacheDirectory: session.cacheDirectory,
       saveToGallery: session.saveToGallery,
       androidSdkInt: server.ref.read(deviceInfoProvider).androidSdkInt,
+      photoArchiveDestination: _photoArchive?.sessionId == session.sessionId ? _photoArchive?.destinationId : null,
     );
+  }
+
+  void _failPhotoArchive(ReceiveSessionState session, Object error) {
+    server.ref.redux(parentIsolateProvider).dispatch(IsolateHttpServerPrepareUploadDecisionAction(config: null, sessionId: session.sessionId));
+    final failureId = error is _PhotoArchiveConflict ? error.fileId : session.files.keys.first;
+    final details = error is _PhotoArchiveConflict ? error.message : error.humanErrorMessage;
+    server.setState(
+      (state) => state?.copyWith(
+        session: session
+            .fileFinished(fileId: failureId, path: null, savedToGallery: false, errorMessage: details)
+            .copyWith(status: SessionStatus.finishedWithErrors, endTime: DateTime.now().millisecondsSinceEpoch),
+      ),
+    );
+    server.ref
+        .notifier(fileTransferProvider)
+        .setStatuses(
+          sessionId: session.sessionId,
+          statuses: {for (final id in session.files.keys) id: id == failureId ? FileStatus.failed : FileStatus.skipped},
+        );
   }
 
   void declineFileRequest() {
@@ -617,12 +717,15 @@ class ReceiveController {
       return;
     }
 
-    server.ref.redux(parentIsolateProvider).dispatch(IsolateHttpServerPrepareUploadDecisionAction(config: null));
+    server.ref.redux(parentIsolateProvider).dispatch(IsolateHttpServerPrepareUploadDecisionAction(config: null, sessionId: session.sessionId));
     closeSession();
   }
 
   /// Updates the destination directory for the current session.
   void setSessionDestinationDir(String destinationDirectory) {
+    if (_photoArchive != null && _photoArchive?.sessionId == server.getStateOrNull()?.session?.sessionId) {
+      return;
+    }
     server.setState(
       (oldState) => oldState?.copyWith(
         session: oldState.session?.copyWith(
@@ -681,6 +784,9 @@ class ReceiveController {
     if (sessionId == null) {
       return;
     }
+    if (_photoArchive?.sessionId == sessionId) {
+      _photoArchive = null;
+    }
 
     TransferNotification.stop(sessionId);
 
@@ -691,6 +797,73 @@ class ReceiveController {
     );
     server.ref.notifier(fileTransferProvider).removeSession(sessionId);
   }
+}
+
+FileDto _normalizeArchiveFile(FileDto file, Set<String> seenPaths) {
+  if (!file.fileName.startsWith(photoArchivePrefix) || (file.fileType != FileType.image && file.fileType != FileType.video)) {
+    throw const FormatException('A photo archive batch can contain only marked photos and videos');
+  }
+  final relative = normalizePhotoArchiveName(file.fileName.substring(photoArchivePrefix.length));
+  if (!seenPaths.add(relative.toLowerCase())) {
+    throw const FormatException('Multiple photos use the same archive path');
+  }
+  return FileDto(
+    id: file.id,
+    fileName: relative,
+    size: file.size,
+    fileType: file.fileType,
+    hash: file.hash,
+    preview: file.preview,
+    metadata: file.metadata,
+  );
+}
+
+class _PhotoArchiveConflict implements Exception {
+  final String fileId;
+  final String message;
+
+  const _PhotoArchiveConflict(this.fileId, this.message);
+
+  @override
+  String toString() => message;
+}
+
+Future<Map<String, String>> _missingArchiveFiles(String destination, Iterable<FileDto> files) async {
+  final canonicalRoot = await Directory(destination).resolveSymbolicLinks();
+  if (!p.equals(destination, canonicalRoot)) {
+    throw FileSystemException('The selected photo archive directory changed', destination);
+  }
+  final directories = <String, String>{};
+  final missing = <String, String>{};
+  for (final file in files) {
+    final name = file.fileName;
+    final parent = p.dirname(name);
+    final directory = directories[parent] ??= await resolvePhotoArchiveDirectory(canonicalRoot, parent);
+    final path = p.join(directory, p.basename(name));
+    switch (await FileSystemEntity.type(path, followLinks: false)) {
+      case FileSystemEntityType.notFound:
+        missing[file.id] = name;
+        break;
+      case FileSystemEntityType.file:
+        final localSize = await File(path).length();
+        if (localSize != file.size) {
+          throw _PhotoArchiveConflict(
+            file.id,
+            photoArchiveText(
+              'The existing file was kept. The local file is $localSize bytes and the phone file is ${file.size} bytes.\n$path',
+              '同路径文件大小不一致，电脑上的文件已保留。电脑 $localSize 字节，手机 ${file.size} 字节。\n$path',
+            ),
+          );
+        }
+        break;
+      default:
+        throw _PhotoArchiveConflict(
+          file.id,
+          photoArchiveText('Another object already occupies this archive path.\n$path', '此归档路径已被其他项目占用。\n$path'),
+        );
+    }
+  }
+  return missing;
 }
 
 void _cancelBySender(ServerUtils server) {

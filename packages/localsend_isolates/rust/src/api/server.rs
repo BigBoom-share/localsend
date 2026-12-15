@@ -8,7 +8,7 @@ use localsend::http::server::internal::{InternalConfig, InternalEvent};
 pub use localsend::http::server::v2::SessionEndReasonV2;
 use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2};
 use localsend::http::server::web::{
-    WebConfig, WebMode as CoreWebMode, WebDownloadConfig, WebDownloadEvent,
+    WebConfig, WebDownloadConfig, WebDownloadEvent, WebMode as CoreWebMode,
 };
 pub use localsend::http::server::web::{WebI18n, WebPages};
 use localsend::http::state::ClientInfo;
@@ -488,16 +488,28 @@ impl RsHttpServer {
     /// Passing `None` declines the request.
     pub async fn respond_prepare_upload(
         &self,
+        session_id: Option<String>,
         accepted_file_ids: Option<Vec<String>>,
+        photo_archive_destination: Option<String>,
     ) -> anyhow::Result<()> {
-        let Some((_, decision_tx)) = self.pending_decision.lock().await.take() else {
+        let decision = match (accepted_file_ids, photo_archive_destination) {
+            (Some(ids), Some(destination)) => PrepareUploadDecisionV2::AcceptPhotoArchive {
+                ids: ids.into_iter().collect(),
+                destination: uuid::Uuid::parse_str(&destination)?,
+            },
+            (Some(ids), None) => PrepareUploadDecisionV2::Accept(ids.into_iter().collect()),
+            (None, _) => PrepareUploadDecisionV2::Decline,
+        };
+        let mut pending_decision = self.pending_decision.lock().await;
+        if let Some(request_id) = session_id.as_deref() {
+            if pending_decision.as_ref().map(|(id, _)| id.as_str()) != Some(request_id) {
+                return Err(anyhow::anyhow!("Prepare-upload request already ended"));
+            }
+        }
+        let Some((_, decision_tx)) = pending_decision.take() else {
             return Err(anyhow::anyhow!("No pending prepare-upload request"));
         };
-
-        let decision = match accepted_file_ids {
-            Some(ids) => PrepareUploadDecisionV2::Accept(ids.into_iter().collect()),
-            None => PrepareUploadDecisionV2::Decline,
-        };
+        drop(pending_decision);
 
         decision_tx
             .send(decision)
@@ -526,6 +538,7 @@ impl RsHttpServer {
         path: Option<String>,
         file_descriptor: Option<i32>,
         file_size: u64,
+        photo_archive: bool,
     ) {
         let result = async {
             let Some(target_tx) = self
@@ -562,7 +575,13 @@ impl RsHttpServer {
             });
 
             let (result_tx, result_rx) = oneshot::channel::<Result<(), String>>();
-            let target = resolve_upload_target(path, file_descriptor, result_tx, progress_tx)?;
+            let target = resolve_upload_target(
+                path,
+                file_descriptor,
+                photo_archive,
+                result_tx,
+                progress_tx,
+            )?;
 
             target_tx
                 .send(target)
@@ -705,16 +724,22 @@ async fn recv_opt<T>(rx: &mut Option<mpsc::Receiver<T>>) -> Option<T> {
 fn resolve_upload_target(
     path: Option<String>,
     file_descriptor: Option<i32>,
+    photo_archive: bool,
     result_tx: oneshot::Sender<Result<(), String>>,
     progress_tx: mpsc::Sender<u64>,
 ) -> anyhow::Result<FileUploadTarget> {
-    match (path, file_descriptor) {
-        (Some(path), None) => Ok(FileUploadTarget::Path {
+    match (path, file_descriptor, photo_archive) {
+        (Some(path), None, true) => Ok(FileUploadTarget::PhotoArchive {
             path: path.into(),
             result_tx,
             progress_tx: Some(progress_tx),
         }),
-        (None, Some(file_descriptor)) => {
+        (Some(path), None, false) => Ok(FileUploadTarget::Path {
+            path: path.into(),
+            result_tx,
+            progress_tx: Some(progress_tx),
+        }),
+        (None, Some(file_descriptor), false) => {
             #[cfg(target_os = "android")]
             {
                 Ok(FileUploadTarget::Fd {

@@ -49,8 +49,12 @@ class HttpServerService {
 
   /// Answers a pending prepare-upload request.
   /// [acceptedFileIds] is the subset of the offered files to accept; `null` declines the request.
-  Future<void> respondPrepareUpload({required List<String>? acceptedFileIds}) async {
-    await _requireServer().respondPrepareUpload(acceptedFileIds: acceptedFileIds);
+  Future<void> respondPrepareUpload({required List<String>? acceptedFileIds, String? sessionId, String? photoArchiveDestination}) async {
+    await _requireServer().respondPrepareUpload(
+      acceptedFileIds: acceptedFileIds,
+      sessionId: sessionId,
+      photoArchiveDestination: photoArchiveDestination,
+    );
   }
 
   /// Answers a pending file upload with the target the file should be saved to
@@ -68,6 +72,7 @@ class HttpServerService {
     required String? path,
     required int? fileDescriptor,
     required int fileSize,
+    bool photoArchive = false,
   }) {
     return _requireServer().respondFileUpload(
       sessionId: sessionId,
@@ -75,6 +80,7 @@ class HttpServerService {
       path: path,
       fileDescriptor: fileDescriptor,
       fileSize: BigInt.from(fileSize),
+      photoArchive: photoArchive,
     );
   }
 

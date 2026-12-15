@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/model/send_mode.dart';
 import 'package:localsend_app/model/state/settings_state.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
@@ -12,6 +13,7 @@ import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/file_type.dart';
+import 'package:localsend_isolates/model/session_status.dart';
 import 'package:localsend_isolates/rust/api/cancel.dart';
 import 'package:localsend_isolates/rust/api/http.dart';
 import 'package:localsend_isolates/rust/api/model.dart' show PrepareUploadRequestDto, PrepareUploadResponseDto, ProtocolType;
@@ -27,6 +29,9 @@ class _SyncState extends Fake implements SyncState {}
 class _Settings extends Fake implements SettingsState {
   @override
   bool get createChecksums => false;
+
+  @override
+  SendMode get sendMode => SendMode.multiple;
 }
 
 class _TestSettingsService extends SettingsService {
@@ -134,6 +139,7 @@ void main() {
       const PrepareUploadResult(
         statusCode: 200,
         response: PrepareUploadResponseDto(sessionId: 'remote-session', files: {'file-id': 'token'}),
+        photoArchiveDestination: null,
       ),
     );
     await session;
@@ -142,6 +148,72 @@ void main() {
     expect(ref.read(fileTransferProvider).getData(), isEmpty);
     expect(client.canceledSessions, ['remote-session']);
   });
+
+  for (final (status, destination, acceptsFile) in [
+    (204, 'expected-destination', false),
+    (204, null, false),
+    (200, 'different-destination', true),
+    (200, 'expected-destination', false),
+  ]) {
+    test('photo backup validates the receipt ($status, $destination, accepts file: $acceptsFile)', () async {
+      final client = _HttpClient();
+      final ref = RefenaContainer(
+        overrides: [
+          settingsProvider.overrideWithNotifier((ref) => _TestSettingsService(MockPersistenceService())),
+          httpProvider.overrideWithBuilder((_) => _HttpClientCollection(client)),
+          deviceFullInfoProvider.overrideWithBuilder((_) => _createDevice(fingerprint: 'self')),
+          parentIsolateProvider.overrideWithReducer(
+            notifier: (_) => IsolateController(initialState: ParentIsolateState.initial(_SyncState())),
+            reducer: {IsolateDiscoveryReportOutboundAction: null},
+          ),
+        ],
+      );
+      addTearDown(ref.disposeContainer);
+      final receipts = <(String, int, int)>[];
+      final session = ref
+          .notifier(sendProvider)
+          .startSession(
+            target: _createDevice(fingerprint: 'target'),
+            files: const [
+              CrossFile(
+                name: 'Pictures/photo.jpg',
+                fileType: FileType.image,
+                size: 1,
+                thumbnail: null,
+                asset: null,
+                path: 'content://media/photo',
+                bytes: null,
+                lastModified: null,
+                lastAccessed: null,
+              ),
+            ],
+            background: true,
+            expectedPhotoArchiveDestination: 'expected-destination',
+            onPhotoArchiveConfirmed: (destination, uploaded, existing) async => receipts.add((destination, uploaded, existing)),
+          );
+      await client.prepareUploadCalled.future;
+      expect(client.payload!.files.values.single.fileName, '__localsend_photo_archive__/Pictures/photo.jpg');
+      client.prepareUploadResponse.complete(
+        PrepareUploadResult(
+          statusCode: status,
+          response: status == 204
+              ? null
+              : PrepareUploadResponseDto(sessionId: 'remote-session', files: {if (acceptsFile) client.payload!.files.keys.single: 'token'}),
+          photoArchiveDestination: destination,
+        ),
+      );
+      await session;
+
+      if (status == 204 && destination == 'expected-destination') {
+        expect(receipts, [('expected-destination', 0, 1)]);
+        expect(ref.read(sendProvider), isEmpty);
+      } else {
+        expect(receipts, isEmpty);
+        expect(ref.read(sendProvider).values.single.status, SessionStatus.finishedWithErrors);
+        expect(client.canceledSessions, [if (status == 200) 'remote-session']);
+      }
+    });
+  }
 
   for (final text in ['Hello, 你好 👋', 'a' * 16384, 'a' * 105000, '中' * 6000]) {
     final bytes = utf8.encode(text);
@@ -190,6 +262,7 @@ void main() {
         const PrepareUploadResult(
           statusCode: 200,
           response: PrepareUploadResponseDto(sessionId: 'remote', files: {}),
+          photoArchiveDestination: null,
         ),
       );
       await session;

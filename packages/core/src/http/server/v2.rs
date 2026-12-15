@@ -15,10 +15,12 @@ use crate::http::server::common::session::{
 };
 use crate::http::server::PeerIp;
 use crate::http::server::{common, AppState, RequestClientInfo, V2State};
+use crate::http::PHOTO_ARCHIVE_HEADER;
 use crate::model::discovery::PROTOCOL_VERSION_V2;
 use crate::model::transfer::FileDto;
 use crate::util::filename;
 use hyper::body::Incoming;
+use hyper::header::HeaderValue;
 use hyper::{Request, Response, StatusCode};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -150,6 +152,12 @@ pub enum PrepareUploadDecisionV2 {
     /// Accept the given file IDs (a subset of the offered files).
     /// An empty set responds with 204 (no file transfer needed).
     Accept(HashSet<String>),
+
+    /// Accept an archive transfer to a specific backup destination.
+    AcceptPhotoArchive {
+        ids: HashSet<String>,
+        destination: Uuid,
+    },
 
     /// Decline the request (403).
     Decline,
@@ -335,7 +343,7 @@ pub(crate) async fn prepare_upload(
         }
     };
 
-    let accepted_ids = match decision {
+    let (accepted_ids, photo_archive_destination) = match decision {
         PrepareUploadDecisionV2::Decline => {
             pending_guard.clear().await;
             return Err(AppError::Message(
@@ -343,7 +351,15 @@ pub(crate) async fn prepare_upload(
                 "Rejected".to_string(),
             ));
         }
-        PrepareUploadDecisionV2::Accept(ids) => ids,
+        PrepareUploadDecisionV2::Accept(ids) => (ids, None),
+        PrepareUploadDecisionV2::AcceptPhotoArchive { ids, destination } => {
+            if !client_info.tls || client_info.cert.is_none() {
+                pending_guard.clear().await;
+                return Err(AppError::Status(StatusCode::FORBIDDEN));
+            }
+            let header = HeaderValue::from_str(&destination.to_string()).ok();
+            (ids, header)
+        }
     };
 
     let files: HashMap<String, SessionFileV2> = payload
@@ -366,6 +382,9 @@ pub(crate) async fn prepare_upload(
         pending_guard.clear().await;
         let mut res = Response::new(empty_body());
         *res.status_mut() = StatusCode::NO_CONTENT;
+        if let Some(destination) = photo_archive_destination {
+            res.headers_mut().insert(PHOTO_ARCHIVE_HEADER, destination);
+        }
         return Ok(res);
     }
 
@@ -386,14 +405,20 @@ pub(crate) async fn prepare_upload(
 
     tracing::info!("Upload session created: {session_id}");
 
-    Ok(JsonResponse {
+    let mut response = JsonResponse {
         status: StatusCode::OK,
         body: PrepareUploadResponseDtoV2 {
             session_id,
             files: tokens,
         },
     }
-    .into_response())
+    .into_response();
+    if let Some(destination) = photo_archive_destination {
+        response
+            .headers_mut()
+            .insert(PHOTO_ARCHIVE_HEADER, destination);
+    }
+    Ok(response)
 }
 
 pub(crate) async fn upload(

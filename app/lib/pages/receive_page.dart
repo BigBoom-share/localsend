@@ -15,6 +15,7 @@ import 'package:localsend_app/util/device_type_ext.dart';
 import 'package:localsend_app/util/favorites.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/native/taskbar_helper.dart';
+import 'package:localsend_app/util/photo_archive_text.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/device_bage.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
@@ -35,6 +36,7 @@ class ReceivePageVm {
   final List<FileDto> files;
   final String? message;
   final bool isLink;
+  final bool photoArchive;
   final void Function() onAccept;
   final void Function() onDecline;
   final void Function() onClose;
@@ -48,6 +50,7 @@ class ReceivePageVm {
     required this.onAccept,
     required this.onDecline,
     required this.onClose,
+    this.photoArchive = false,
   }) : isLink = message != null && !message.trim().contains(RegExp(r'\s')) && (Uri.tryParse(message.trim())?.isAbsolute ?? false);
 }
 
@@ -154,7 +157,9 @@ class _ReceivePageState extends State<ReceivePage> with Refena {
                                     Column(
                                       children: [
                                         Text(
-                                          vm.message != null
+                                          vm.photoArchive
+                                              ? photoArchiveText('Photo archive · ${vm.files.length} files', '照片归档 · ${vm.files.length} 个文件')
+                                              : vm.message != null
                                               ? (vm.isLink ? t.receivePage.subTitleLink : t.receivePage.subTitleMessage)
                                               : t.receivePage.subTitle(n: vm.files.length),
                                           style: smallUi ? null : Theme.of(context).textTheme.titleLarge,
@@ -180,16 +185,17 @@ class _ReceivePageState extends State<ReceivePage> with Refena {
                                                   icon: Icon(Icons.verified_user),
                                                   label: Text(t.verifyPage.title),
                                                 ),
-                                                TextButton.icon(
-                                                  style: TextButton.styleFrom(
-                                                    foregroundColor: Theme.of(context).colorScheme.onSurface,
+                                                if (!vm.photoArchive)
+                                                  TextButton.icon(
+                                                    style: TextButton.styleFrom(
+                                                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                                                    ),
+                                                    onPressed: () async {
+                                                      await context.push(() => ReceiveOptionsPage(vm));
+                                                    },
+                                                    icon: const Icon(Icons.settings),
+                                                    label: Text(t.receiveOptionsPage.title),
                                                   ),
-                                                  onPressed: () async {
-                                                    await context.push(() => ReceiveOptionsPage(vm));
-                                                  },
-                                                  icon: const Icon(Icons.settings),
-                                                  label: Text(t.receiveOptionsPage.title),
-                                                ),
                                               ],
                                             ),
                                           ),

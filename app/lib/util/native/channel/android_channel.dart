@@ -64,6 +64,69 @@ Future<bool> requestLocalNetworkPermissionAndroid() async {
   }
 }
 
+/// Requests full library access and the original, unredacted media bytes.
+/// Returns false for denied or partial access.
+Future<bool> requestArchiveMediaAccess() async {
+  return await _methodChannel.invokeMethod<bool>('requestArchiveMediaAccess') ?? false;
+}
+
+/// Queries the Android media index for an archive baseline or a bounded set of changes.
+/// Directory rules use paths relative to internal storage, such as `DCIM/DJI Export`.
+Future<ArchiveMediaSnapshot> queryArchiveMedia({
+  required List<String> roots,
+  required List<String> excludedDirectories,
+  String? version,
+  int? generation,
+}) async {
+  final snapshot = await _methodChannel.invokeMapMethod<String, Object?>('queryArchiveMedia', {
+    'roots': roots,
+    'excludedDirectories': excludedDirectories,
+    'version': version,
+    'generation': generation,
+  });
+  if (snapshot == null) {
+    throw StateError('Android did not return a media archive snapshot.');
+  }
+
+  return ArchiveMediaSnapshot(
+    version: snapshot['version'] as String,
+    generation: snapshot['generation'] as int,
+    fullScan: snapshot['fullScan'] as bool,
+    files: (snapshot['files'] as List<Object?>)
+        .map((value) {
+          final file = value as Map<Object?, Object?>;
+          final modifiedSeconds = file['modifiedSeconds'] as int?;
+          return ArchiveMediaFile(
+            relativePath: file['relativePath'] as String,
+            uri: file['uri'] as String,
+            size: file['size'] as int,
+            lastModified: modifiedSeconds == null ? null : DateTime.fromMillisecondsSinceEpoch(modifiedSeconds * 1000, isUtc: true),
+            mimeType: file['mimeType'] as String?,
+          );
+        })
+        .toList(growable: false),
+  );
+}
+
+class ArchiveMediaSnapshot {
+  final String version;
+  final int generation;
+  final bool fullScan;
+  final List<ArchiveMediaFile> files;
+
+  const ArchiveMediaSnapshot({required this.version, required this.generation, required this.fullScan, required this.files});
+}
+
+class ArchiveMediaFile {
+  final String relativePath;
+  final String uri;
+  final int size;
+  final DateTime? lastModified;
+  final String? mimeType;
+
+  const ArchiveMediaFile({required this.relativePath, required this.uri, required this.size, required this.lastModified, required this.mimeType});
+}
+
 Future<void> openContentUri({
   required String uri,
 }) async {

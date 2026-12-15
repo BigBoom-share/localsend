@@ -217,11 +217,17 @@ abstract class RustLibApi extends BaseApi {
     String? path,
     int? fileDescriptor,
     required BigInt fileSize,
+    required bool photoArchive,
   });
 
   Future<void> crateApiServerRsHttpServerRespondPrepareDownload({required RsHttpServer that, required String sessionId, required bool accept});
 
-  Future<void> crateApiServerRsHttpServerRespondPrepareUpload({required RsHttpServer that, List<String>? acceptedFileIds});
+  Future<void> crateApiServerRsHttpServerRespondPrepareUpload({
+    required RsHttpServer that,
+    String? sessionId,
+    List<String>? acceptedFileIds,
+    String? photoArchiveDestination,
+  });
 
   Future<void> crateApiServerRsHttpServerStop({required RsHttpServer that});
 
@@ -1200,6 +1206,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     String? path,
     int? fileDescriptor,
     required BigInt fileSize,
+    required bool photoArchive,
   }) {
     final sink = RustStreamSink<double>();
     unawaited(
@@ -1214,6 +1221,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_String(path, serializer);
             sse_encode_opt_box_autoadd_i_32(fileDescriptor, serializer);
             sse_encode_u_64(fileSize, serializer);
+            sse_encode_bool(photoArchive, serializer);
             pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26, port: port_);
           },
           codec: SseCodec(
@@ -1221,7 +1229,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             decodeErrorData: null,
           ),
           constMeta: kCrateApiServerRsHttpServerRespondFileUploadConstMeta,
-          argValues: [that, sink, sessionId, fileId, path, fileDescriptor, fileSize],
+          argValues: [that, sink, sessionId, fileId, path, fileDescriptor, fileSize, photoArchive],
           apiImpl: this,
         ),
       ),
@@ -1231,7 +1239,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiServerRsHttpServerRespondFileUploadConstMeta => const TaskConstMeta(
     debugName: 'RsHttpServer_respond_file_upload',
-    argNames: ['that', 'sink', 'sessionId', 'fileId', 'path', 'fileDescriptor', 'fileSize'],
+    argNames: ['that', 'sink', 'sessionId', 'fileId', 'path', 'fileDescriptor', 'fileSize', 'photoArchive'],
   );
 
   @override
@@ -1262,13 +1270,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<void> crateApiServerRsHttpServerRespondPrepareUpload({required RsHttpServer that, List<String>? acceptedFileIds}) {
+  Future<void> crateApiServerRsHttpServerRespondPrepareUpload({
+    required RsHttpServer that,
+    String? sessionId,
+    List<String>? acceptedFileIds,
+    String? photoArchiveDestination,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRsHttpServer(that, serializer);
+          sse_encode_opt_String(sessionId, serializer);
           sse_encode_opt_list_String(acceptedFileIds, serializer);
+          sse_encode_opt_String(photoArchiveDestination, serializer);
           pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28, port: port_);
         },
         codec: SseCodec(
@@ -1276,7 +1291,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiServerRsHttpServerRespondPrepareUploadConstMeta,
-        argValues: [that, acceptedFileIds],
+        argValues: [that, sessionId, acceptedFileIds, photoArchiveDestination],
         apiImpl: this,
       ),
     );
@@ -1284,7 +1299,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiServerRsHttpServerRespondPrepareUploadConstMeta => const TaskConstMeta(
     debugName: 'RsHttpServer_respond_prepare_upload',
-    argNames: ['that', 'acceptedFileIds'],
+    argNames: ['that', 'sessionId', 'acceptedFileIds', 'photoArchiveDestination'],
   );
 
   @override
@@ -3054,10 +3069,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PrepareUploadResult dco_decode_prepare_upload_result(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return PrepareUploadResult(
       statusCode: dco_decode_u_16(arr[0]),
       response: dco_decode_opt_box_autoadd_prepare_upload_response_dto(arr[1]),
+      photoArchiveDestination: dco_decode_opt_String(arr[2]),
     );
   }
 
@@ -4534,7 +4550,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_statusCode = sse_decode_u_16(deserializer);
     var var_response = sse_decode_opt_box_autoadd_prepare_upload_response_dto(deserializer);
-    return PrepareUploadResult(statusCode: var_statusCode, response: var_response);
+    var var_photoArchiveDestination = sse_decode_opt_String(deserializer);
+    return PrepareUploadResult(statusCode: var_statusCode, response: var_response, photoArchiveDestination: var_photoArchiveDestination);
   }
 
   @protected
@@ -6058,6 +6075,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_16(self.statusCode, serializer);
     sse_encode_opt_box_autoadd_prepare_upload_response_dto(self.response, serializer);
+    sse_encode_opt_String(self.photoArchiveDestination, serializer);
   }
 
   @protected
@@ -6918,6 +6936,7 @@ class RsHttpServerImpl extends RustOpaque implements RsHttpServer {
     String? path,
     int? fileDescriptor,
     required BigInt fileSize,
+    required bool photoArchive,
   }) => RustLib.instance.api.crateApiServerRsHttpServerRespondFileUpload(
     that: this,
     sessionId: sessionId,
@@ -6925,6 +6944,7 @@ class RsHttpServerImpl extends RustOpaque implements RsHttpServer {
     path: path,
     fileDescriptor: fileDescriptor,
     fileSize: fileSize,
+    photoArchive: photoArchive,
   );
 
   /// Answers the pending [RsServerEvent::WebPrepareDownload] event.
@@ -6937,8 +6957,13 @@ class RsHttpServerImpl extends RustOpaque implements RsHttpServer {
   ///
   /// Passing the accepted file IDs (a subset of the offered files) accepts the request.
   /// Passing `None` declines the request.
-  Future<void> respondPrepareUpload({List<String>? acceptedFileIds}) =>
-      RustLib.instance.api.crateApiServerRsHttpServerRespondPrepareUpload(that: this, acceptedFileIds: acceptedFileIds);
+  Future<void> respondPrepareUpload({String? sessionId, List<String>? acceptedFileIds, String? photoArchiveDestination}) =>
+      RustLib.instance.api.crateApiServerRsHttpServerRespondPrepareUpload(
+        that: this,
+        sessionId: sessionId,
+        acceptedFileIds: acceptedFileIds,
+        photoArchiveDestination: photoArchiveDestination,
+      );
 
   /// Stops the server.
   /// Returns after the listeners are closed, so the port can be bound again.

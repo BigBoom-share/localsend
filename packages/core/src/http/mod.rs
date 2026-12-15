@@ -6,6 +6,8 @@ pub mod dto_v2;
 pub mod server;
 pub mod state;
 
+pub(crate) const PHOTO_ARCHIVE_HEADER: &str = "x-localsend-photo-archive";
+
 #[derive(Debug, Error)]
 #[error("{status};{message:?}")]
 pub struct StatusCodeError {

@@ -54,6 +54,14 @@ pub enum FileUploadTarget {
         progress_tx: Option<mpsc::Sender<u64>>,
     },
 
+    /// A backup destination. Write beside it and publish only after validation,
+    /// without replacing an existing file.
+    PhotoArchive {
+        path: PathBuf,
+        result_tx: oneshot::Sender<Result<(), String>>,
+        progress_tx: Option<mpsc::Sender<u64>>,
+    },
+
     /// The server writes the file to this raw file descriptor (Android only)
     /// and reports the result on `result_tx`.
     ///
@@ -116,6 +124,7 @@ pub(crate) async fn save_req_to_target(
     // For [FileUploadTarget::Path] and [FileUploadTarget::Fd], the application's
     // result channel is answered by this function once the complete outcome
     // (including the checksum verification) is known.
+    let mut staged_archive = None;
     let (binary_tx, result_rx, app_result_tx) = match target {
         FileUploadTarget::Stream {
             binary_tx,
@@ -132,6 +141,42 @@ pub(crate) async fn save_req_to_target(
                         .await
                         .map_err(|e| format!("Failed to create {}: {e}", path.display()))
                 },
+                file_size,
+                progress_tx,
+                timestamps,
+            );
+            (binary_tx, result_rx, Some(result_tx))
+        }
+        FileUploadTarget::PhotoArchive {
+            path,
+            result_tx,
+            progress_tx,
+        } => {
+            let staging_directory = path.parent().map(PathBuf::from);
+            let staged = tokio::task::spawn_blocking(move || {
+                let directory = staging_directory.ok_or("Missing archive parent directory")?;
+                tempfile::Builder::new()
+                    .prefix(".localsend-")
+                    .suffix(".partial")
+                    .tempfile_in(directory)
+                    .map(tempfile::NamedTempFile::into_parts)
+                    .map_err(|_| "Could not create an archive staging file")
+            })
+            .await;
+            let (file, temp_path) = match staged {
+                Ok(Ok(staged)) => staged,
+                Ok(Err(error)) => {
+                    let _ = result_tx.send(Err(error.to_owned()));
+                    return SaveResult::Failed;
+                }
+                Err(error) => {
+                    let _ = result_tx.send(Err(error.to_string()));
+                    return SaveResult::Failed;
+                }
+            };
+            staged_archive = Some((temp_path, path));
+            let (binary_tx, result_rx) = spawn_file_writer(
+                async move { Ok(tokio::fs::File::from_std(file)) },
                 file_size,
                 progress_tx,
                 timestamps,
@@ -233,6 +278,25 @@ pub(crate) async fn save_req_to_target(
             }
         }
 
+        if let Some((temporary, destination)) = staged_archive {
+            let saved = tokio::task::spawn_blocking(move || {
+                temporary
+                    .persist_noclobber(destination)
+                    .map_err(|error| error.error)
+            })
+            .await;
+            let error = match saved {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(error) = error {
+                break 'outcome (
+                    SaveResult::Failed,
+                    Some(format!("Could not publish archive file: {error}")),
+                );
+            }
+        }
         (SaveResult::Success, None)
     };
 

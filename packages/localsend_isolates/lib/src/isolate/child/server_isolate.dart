@@ -79,6 +79,8 @@ class HttpServerReceiveConfig {
   /// for destinations that cannot be written directly.
   final int? androidSdkInt;
 
+  final String? photoArchiveDestination;
+
   HttpServerReceiveConfig({
     required this.sessionId,
     required this.fileNameMap,
@@ -86,6 +88,7 @@ class HttpServerReceiveConfig {
     required this.cacheDirectory,
     required this.saveToGallery,
     required this.androidSdkInt,
+    this.photoArchiveDestination,
   });
 }
 
@@ -102,9 +105,11 @@ class HttpServerPrepareUploadDecisionTask implements BaseHttpServerTask {
   /// The receive configuration including the accepted file IDs.
   /// `null` declines the request.
   final HttpServerReceiveConfig? config;
+  final String sessionId;
 
   HttpServerPrepareUploadDecisionTask({
     required this.config,
+    required this.sessionId,
   });
 }
 
@@ -383,6 +388,7 @@ final _receiveSessionProvider = Provider((ref) => _ReceiveSessionHolder());
 
 class _ReceiveSessionHolder {
   _ReceiveSession? session;
+  String? pendingSessionId;
 }
 
 Future<void> setupHttpServerIsolate(
@@ -466,6 +472,7 @@ Future<void> setupHttpServerIsolate(
                   // The Rust server is the authority on the single-session
                   // invariant: a new request means the old session is over.
                   holder.session = null;
+                  holder.pendingSessionId = sessionId;
                   emit(
                     HttpServerPrepareUploadEvent(
                       sessionId: sessionId,
@@ -520,6 +527,9 @@ Future<void> setupHttpServerIsolate(
                     ),
                   );
                 case RsServerEvent_PrepareUploadAborted(:final sessionId):
+                  if (holder.pendingSessionId == sessionId) {
+                    holder.pendingSessionId = null;
+                  }
                   emit(
                     HttpServerPrepareUploadAbortedEvent(
                       sessionId: sessionId,
@@ -575,10 +585,28 @@ Future<void> setupHttpServerIsolate(
           return;
         case HttpServerPrepareUploadDecisionTask decisionTask:
           final config = decisionTask.config;
+          final holder = ref.read(_receiveSessionProvider);
+          if (holder.pendingSessionId != decisionTask.sessionId) {
+            return;
+          }
+          holder.pendingSessionId = null;
           // An empty fileNameMap accepts nothing: the Rust server responds
           // with 204 and creates no session.
-          ref.read(_receiveSessionProvider).session = config == null || config.fileNameMap.isEmpty ? null : _ReceiveSession(config);
-          await ref.read(httpServerProvider).respondPrepareUpload(acceptedFileIds: config?.fileNameMap.keys.toList());
+          holder.session = config == null || config.fileNameMap.isEmpty ? null : _ReceiveSession(config);
+          try {
+            await ref
+                .read(httpServerProvider)
+                .respondPrepareUpload(
+                  acceptedFileIds: config?.fileNameMap.keys.toList(),
+                  sessionId: decisionTask.sessionId,
+                  photoArchiveDestination: config?.photoArchiveDestination,
+                );
+          } catch (e, st) {
+            if (holder.session?.config.sessionId == decisionTask.sessionId) {
+              holder.session = null;
+            }
+            _logger.warning('Could not answer the upload request', e, st);
+          }
           return;
         case HttpServerCancelSessionTask cancelTask:
           final holder = ref.read(_receiveSessionProvider);
@@ -637,6 +665,7 @@ Future<void> _handleFileUpload({
   final dartFile = file.toDart();
   final isImage = dartFile.fileType == FileType.image;
   final shouldSaveToGallery = config.saveToGallery && (isImage || dartFile.fileType == FileType.video);
+  final photoArchive = config.photoArchiveDestination != null;
 
   void emitFailed(Object e) {
     emit(
@@ -659,6 +688,8 @@ Future<void> _handleFileUpload({
     final previous = session.targets[fileId];
     target = previous != null
         ? await reopenFileSaveTarget(previous)
+        : photoArchive
+        ? await preparePhotoArchiveTarget(config.destinationDirectory, desiredName)
         : await prepareFileSaveTarget(
             destinationDirectory: config.destinationDirectory,
             cacheDirectory: config.cacheDirectory,
@@ -693,6 +724,7 @@ Future<void> _handleFileUpload({
           path: target.path,
           fileDescriptor: target.fileDescriptor,
           fileSize: dartFile.size,
+          photoArchive: photoArchive,
         );
     await for (final progress in progressStream) {
       emit(
